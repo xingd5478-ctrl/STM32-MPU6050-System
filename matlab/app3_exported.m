@@ -810,6 +810,7 @@ classdef app3_exported < matlab.apps.AppBase
                 fprintf('readSerialData 错误: %s\n', ME.message);
             end
         end
+<<<<<<< HEAD
         function filtVal = applyFilterWrapper(app, flag, rawVal)
             if strcmp(app.filterType, '关闭')
                 filtVal = rawVal;
@@ -961,6 +962,112 @@ classdef app3_exported < matlab.apps.AppBase
         app.lastSpectrumUpdate = datetime('now');
     end
 end        % ========== 新增私有方法（来自 app.m） ==========
+=======
+        function filtVal = applyFilterWrapper(app, ch, rawVal)
+            if strcmp(app.filterType, '关闭') || isempty(app.filterEngine)
+                filtVal = rawVal;
+            else
+                try
+                    filtVal = app.filterEngine.filter(rawVal);
+                catch
+                    filtVal = rawVal;  % 插件出错时降级为原始值
+                end
+            end
+        end
+        function plotTimerCallback(app, ~, ~)
+            if isvalid(app) && isvalid(app.UIFigure)
+                app.updatePlots();
+            end
+        end
+
+                function updatePlots(app)
+            if app.dataBuffer.getCount() == 0
+                return;
+            end
+            n = min(app.num, app.dataBuffer.getCount());
+            [data, ~] = app.dataBuffer.getRecentData(n);
+            
+            % 从缓冲区取出原始值和滤波值
+            app.accx = data.accX_raw;
+            app.accy = data.accY_raw;
+            app.accz = data.accZ_raw;
+            app.pitch = data.pitch_raw;
+            app.roll = data.roll_raw;
+            app.yaw = data.yaw_raw;
+            
+            app.accx_filtered = data.accX_filt;
+            app.accy_filtered = data.accY_filt;
+            app.accz_filtered = data.accZ_filt;
+            app.pitch_filtered = data.pitch_filt;
+            app.roll_filtered = data.roll_filt;
+            app.yaw_filtered = data.yaw_filt;
+            
+            % 更新频谱缓冲区
+            switch app.spectrumChannel
+                case 'X', sig = app.accx_filtered;
+                case 'Y', sig = app.accy_filtered;
+                case 'Z', sig = app.accz_filtered;
+                case 'p', sig = app.pitch_filtered;
+                case 'r', sig = app.roll_filtered;
+                case 'y', sig = app.yaw_filtered;
+                otherwise, sig = app.accx_filtered;
+            end
+            if ~isempty(sig)
+                newVal = sig(end);
+                app.spectrumBuffer(app.spectrumBufferIdx) = newVal;
+                app.spectrumBufferIdx = app.spectrumBufferIdx + 1;
+                if app.spectrumBufferIdx > length(app.spectrumBuffer)
+                    app.spectrumBufferIdx = 1;
+                end
+                if app.spectrumDataCount < length(app.spectrumBuffer)
+                    app.spectrumDataCount = app.spectrumDataCount + 1;
+                end
+            end
+            
+            xdata = 1:n;
+            
+            if ~isempty(app.plot_handle_accx) && isvalid(app.plot_handle_accx)
+                set(app.plot_handle_accx, 'XData', xdata, 'YData', app.accx_filtered);
+                set(app.plot_handle_accy, 'XData', xdata, 'YData', app.accy_filtered);
+                set(app.plot_handle_accz, 'XData', xdata, 'YData', app.accz_filtered);
+                set(app.plot_handle_pitch, 'XData', xdata, 'YData', app.pitch_filtered);
+                set(app.plot_handle_roll, 'XData', xdata, 'YData', app.roll_filtered);
+                set(app.plot_handle_yaw, 'XData', xdata, 'YData', app.yaw_filtered);
+                
+                if ~strcmp(app.filterType, '关闭')
+                    set(app.plot_handle_accx_raw, 'XData', xdata, 'YData', app.accx, 'Visible', 'on');
+                    set(app.plot_handle_accy_raw, 'XData', xdata, 'YData', app.accy, 'Visible', 'on');
+                    set(app.plot_handle_accz_raw, 'XData', xdata, 'YData', app.accz, 'Visible', 'on');
+                    set(app.plot_handle_pitch_raw, 'XData', xdata, 'YData', app.pitch, 'Visible', 'on');
+                    set(app.plot_handle_roll_raw, 'XData', xdata, 'YData', app.roll, 'Visible', 'on');
+                    set(app.plot_handle_yaw_raw, 'XData', xdata, 'YData', app.yaw, 'Visible', 'on');
+                else
+                    set(app.plot_handle_accx_raw, 'Visible', 'off');
+                    set(app.plot_handle_accy_raw, 'Visible', 'off');
+                    set(app.plot_handle_accz_raw, 'Visible', 'off');
+                    set(app.plot_handle_pitch_raw, 'Visible', 'off');
+                    set(app.plot_handle_roll_raw, 'Visible', 'off');
+                    set(app.plot_handle_yaw_raw, 'Visible', 'off');
+                end
+                
+                xlim(app.UIAxes_accx, [xdata(1), xdata(end)]);
+                xlim(app.UIAxes_accy, [xdata(1), xdata(end)]);
+                xlim(app.UIAxes_accz, [xdata(1), xdata(end)]);
+                xlim(app.UIAxes_pitch, [xdata(1), xdata(end)]);
+                xlim(app.UIAxes_roll, [xdata(1), xdata(end)]);
+                xlim(app.UIAxes_yaw, [xdata(1), xdata(end)]);
+            end
+            
+            drawnow limitrate;
+            
+            % 频谱定时更新
+            if seconds(datetime('now') - app.lastSpectrumUpdate) > 0.3
+                updateSpectrum(app);
+                app.lastSpectrumUpdate = datetime('now');
+            end
+        end
+        % ========== 新增私有方法（来自 app.m） ==========
+>>>>>>> 7132cdc97eed98ba183e981d657a3b273163d488
         function setTriggerStopFlag(app)
             app.triggerStopFlag = true;
         end
@@ -2630,8 +2737,47 @@ end        % ========== 新增私有方法（来自 app.m） ==========
 
         % Value changed function: FilterTypeDropDown
         function FilterTypeDropDownValueChanged(app, event)
+<<<<<<< HEAD
     value = app.FilterTypeDropDown.Value;
     app.filterType = value;
+=======
+            value = app.FilterTypeDropDown.Value;
+            app.filterType = value;
+
+            % === 插件式滤波：根据选择实例化对应的滤波器对象 ===
+            switch value
+                case '移动平均滤波'
+                    app.filterEngine = filter.MovingAverage(app.filterStrength);
+                case '巴特沃斯低通滤波'
+                    app.filterEngine = [];   % 暂时未实现插件化，沿用旧逻辑
+                case '中值滤波'
+                    app.filterEngine = [];
+                case '指数加权移动平均'
+                    app.filterEngine = [];
+                case '互补滤波'
+                    app.filterEngine = [];
+                case '自适应卡尔曼滤波'
+                    app.filterEngine = [];
+                case '关闭'
+                    app.filterEngine = [];
+                otherwise
+                    app.filterEngine = [];
+            end
+            % ===================================================
+
+            % 以下为原有的滑块范围和标签更新逻辑，保持不变
+            switch value
+                case '移动平均滤波', app.HzLabel.Text = '窗口大小'; app.FilterStrengthsSlider.Limits = [1 100]; app.FilterStrengthsSlider.Value = 10;
+                case '巴特沃斯低通滤波', app.HzLabel.Text = '截止频率(Hz)'; app.FilterStrengthsSlider.Limits = [0.1 25]; app.FilterStrengthsSlider.Value = 5;
+                case '中值滤波', app.HzLabel.Text = '窗口大小'; app.FilterStrengthsSlider.Limits = [3 31]; app.FilterStrengthsSlider.Value = 5;
+                case '指数加权移动平均', app.HzLabel.Text = '平滑系数(0-100)'; app.FilterStrengthsSlider.Limits = [1 100]; app.FilterStrengthsSlider.Value = 30;
+                case '互补滤波', app.HzLabel.Text = '融合系数(0-100)'; app.FilterStrengthsSlider.Limits = [1 100]; app.FilterStrengthsSlider.Value = 50;
+                case '关闭', app.HzLabel.Text = '滤波强度/Hz';
+            end
+            app.resetFilterStates();
+            fprintf('滤波类型已切换为: %s\n', value);
+        end
+>>>>>>> 7132cdc97eed98ba183e981d657a3b273163d488
 
     % 根据滤波类型调整滑块范围和标签
     switch value
