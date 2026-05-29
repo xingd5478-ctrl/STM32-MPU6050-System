@@ -1,0 +1,6 @@
+C:/Users/xing2/Desktop/STM32-MPU6050-System - 副本/下位机/stm32mpu6050/build_new/CMakeFiles/stm32mpu6050.dir
+C:/Users/xing2/Desktop/STM32-MPU6050-System - 副本/下位机/stm32mpu6050/build_new/CMakeFiles/edit_cache.dir
+C:/Users/xing2/Desktop/STM32-MPU6050-System - 副本/下位机/stm32mpu6050/build_new/CMakeFiles/rebuild_cache.dir
+C:/Users/xing2/Desktop/STM32-MPU6050-System - 副本/下位机/stm32mpu6050/build_new/cmake/stm32cubemx/CMakeFiles/STM32_Drivers.dir
+C:/Users/xing2/Desktop/STM32-MPU6050-System - 副本/下位机/stm32mpu6050/build_new/cmake/stm32cubemx/CMakeFiles/edit_cache.dir
+C:/Users/xing2/Desktop/STM32-MPU6050-System - 副本/下位机/stm32mpu6050/build_new/cmake/stm32cubemx/CMakeFiles/rebuild_cache.dir

@@ -1,0 +1,26 @@
+>> data = readtable('experiment1_static_2h.csv');
+gyroZ = data.gz_dps;      % 确认列名一致
+[tau, adev, params] = computeAllan(gyroZ, 100, true);
+角度随机游走: 6.021 °/√h
+零偏不稳定性: 2.723e-03 °/s
+速率随机游走: 6.311e+00 (°/s)/√h
+>> params
+
+params = 
+
+  包含以下字段的 struct:
+
+    angle_random_walk: 6.0207
+     bias_instability: 0.0027
+     rate_random_walk: 6.3112
+
+>> N = params.angle_random_walk;
+K = params.rate_random_walk;
+fs = 100;
+R_opt = (N/60)^2 / fs;      % 等价于 N^2/(3600*fs), IEEE标准
+Q_opt = (K/60)^2 / fs;      % 等价于 K^2/(3600*fs), IEEE标准
+fprintf('R_opt = %.6f\n', R_opt);
+fprintf('Q_opt = %.6f\n', Q_opt);
+R_opt = 0.000101
+Q_opt = 0.000111
+>> 

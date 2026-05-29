@@ -1,0 +1,17 @@
+{
+  "true_ARW": 6.021,
+  "true_RRW": 6.311,
+  "true_R": 0.0001007,
+  "true_Q": 0.0001106,
+  "true_RQ": 0.9102,
+  "n_valid": 200,
+  "ARW_mean": 7.067,
+  "ARW_std": 0.04,
+  "RRW_mean": 6.524,
+  "RRW_std": 0.332,
+  "R_error_mean_pct": 37.8,
+  "R_error_rmse_pct": 37.8,
+  "Q_error_mean_pct": 7.1,
+  "Q_error_rmse_pct": 13.0,
+  "RQ_error_mean_pct": 29.9
+}

@@ -1,0 +1,1031 @@
+/**
+  ******************************************************************************
+  * @file    main.c
+  * @brief   STM32F103C8T6 卡尔曼滤波 + PID 姿态控制 + W25Q64 数据记录
+  *          对应论文实验三: 5米直线行走/转弯精度/抗干扰恢复
+  ******************************************************************************
+  */
+
+#include "main.h"
+#include "stm32f1xx_it.h"
+#include "w25q64.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846f
+#endif
+#include <math.h>
+
+/* ========== 外设句柄 ========== */
+I2C_HandleTypeDef   hi2c1;     /* MPU6050 传感器 */
+I2C_HandleTypeDef hi2c2;  /* AT8236 电机驱动板 */
+UART_HandleTypeDef  huart1;
+UART_HandleTypeDef  huart2;     /* 蓝牙 HC-06 */
+
+/* ========== 卡尔曼滤波参数（四组条件编译） ==========
+ *   1 — 经验默认 (R=0.1, Q=0.001)
+ *   2 — Allan 固定优化 (R=0.000101, Q=0.000111)
+ *   3 — Allan + 自适应 Q
+ *   4 — 纯陀螺仪积分 (无卡尔曼滤波, 基线对照)
+ */
+#define PARAM_SET  3
+
+#if PARAM_SET == 1
+#  define R_VAL           0.1f
+#  define Q_VAL           0.001f
+#  define ADAPTIVE_ENABLE 0
+#elif PARAM_SET == 2
+#  define R_VAL           0.000101f
+#  define Q_VAL           0.000111f
+#  define ADAPTIVE_ENABLE 0
+#elif PARAM_SET == 3
+#  define R_VAL           0.000101f
+#  define Q_BASE          0.000111f
+#  define ADAPTIVE_ENABLE 1
+#elif PARAM_SET == 4
+   /* D组: 纯陀螺仪积分 */
+#  define R_VAL           0.1f
+#  define Q_VAL           0.001f
+#  define ADAPTIVE_ENABLE 0
+#endif
+
+/* ========== 自适应参数 ========== */
+#define Q_SCALE_MAX       10.0f
+#define MOTION_THRESHOLD  0.3f
+#define ACC_WINDOW_SIZE   10
+#define SAMPLE_PERIOD_MS  10      /* 100 Hz */
+
+/* ========== MPU6050 寄存器定义 ========== */
+#define MPU6050_WHO_AM_I     0x75
+#define MPU6050_PWR_MGMT_1   0x6B
+#define MPU6050_GYRO_CONFIG  0x1B
+#define MPU6050_ACCEL_CONFIG 0x1C
+#define MPU6050_ACCEL_XOUT_H 0x3B
+
+/* ========== 全局变量 ========== */
+static float x_angle = 0.0f;
+static float P_cov   = 0.1f;
+static float acc_buffer[ACC_WINDOW_SIZE] = {0};
+static uint8_t buf_idx = 0;
+static float target_yaw  = 0.0f;
+static float current_yaw = 0.0f;
+static uint8_t at8236_ok = 0;
+static float gyro_bias_z = 0.0f;
+
+/* PID 状态量 (文件作用域, 支持复位) */
+static float pid_integral = 0.0f;
+static float pid_prev_error = 0.0f;
+static float turn_integral = 0.0f;  /* 转向积分, 克服电机死区 */
+
+/* ========== 编码器距离与转角 ========== */
+#define ENC_PLINE    13
+#define ENC_PHASE    20
+#define WHEEL_DIAM   48
+#define WHEEL_BASE_MM 105.0f    /* 左右轮中心距(mm)，实测 */
+#define MM_PER_PULSE (3.14159265f * WHEEL_DIAM / (ENC_PLINE * ENC_PHASE))
+static int32_t  enc_m1_offset = 0, enc_m2_offset = 0;
+static uint8_t  enc_initialized = 0;
+static float    total_distance_mm = 0.0f;
+static float    encoder_yaw = 0.0f;   /* 编码器差速推算的转角(deg) */
+static uint8_t  turn_mode = 0;        /* 1=转弯模式, PID 输出差分 */
+static float    turn_target_abs = 0.0f; /* 转弯目标绝对角度 */
+
+/* ========== MPU6050 数据结构 ========== */
+typedef struct {
+    int16_t ax, ay, az;
+    int16_t gx, gy, gz;
+    float   temp;
+} MPU6050_Data_t;
+
+static MPU6050_Data_t mpu_data;
+
+/* ========== W25Q64 数据记录 ========== */
+#define LOG_ADDR_START  0           /* Flash 起始地址 */
+#define LOG_RECORD_SIZE 16          /* 每条记录 16 字节 */
+#define LOG_MAX_RECORDS (W25Q64_TOTAL_SIZE / LOG_RECORD_SIZE)  /* ~524288 条 */
+static uint32_t log_count = 0;      /* 已记录条数 */
+static uint8_t  logging_enabled = 0;
+static uint8_t  w25q_ok = 0;
+static uint8_t  motor_enabled = 0;      /* 0=待机, 1=运行中 */
+static uint32_t run_start_tick = 0;     /* 启动时刻, 用于超时停车 */
+
+/* ========== UART RX 环形缓冲区 (中断模式) ========== */
+#define RX_RING_SIZE    64
+static volatile uint8_t rx_ring[RX_RING_SIZE];
+static volatile uint8_t rx_head = 0;
+static volatile uint8_t rx_tail = 0;
+static uint8_t rx_it_byte;
+
+static int uart_rx_getc(void)
+{
+    uint32_t save = __get_PRIMASK();
+    __disable_irq();
+    if (rx_head != rx_tail) {
+        uint8_t c = rx_ring[rx_tail];
+        rx_tail = (uint8_t)((rx_tail + 1) % RX_RING_SIZE);
+        __set_PRIMASK(save);
+        return (int)c;
+    }
+    __set_PRIMASK(save);
+    return -1;
+}
+
+/* UART 中断回调 (HAL 自动调用) */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == USART1) {
+        rx_ring[rx_head] = rx_it_byte;
+        rx_head = (uint8_t)((rx_head + 1) % RX_RING_SIZE);
+        HAL_UART_Receive_IT(huart, &rx_it_byte, 1);
+    }
+}
+
+/* ========== 函数声明 ========== */
+static float kalman_filter(float z_meas, float gyro_rate, float dt,
+                           float R, float Q);
+static void  read_mpu6050(MPU6050_Data_t *data);
+static float compute_acc_angle(int16_t ax, int16_t ay, int16_t az);
+static float compute_acc_magnitude(int16_t ax, int16_t ay, int16_t az);
+static float compute_acc_variance(void);
+static float compute_adaptive_Q(float acc_variance);
+static void calibrate_gyro(void);
+static void  pid_control(float target, float current, float dt,
+                         int16_t *left_pwm, int16_t *right_pwm);
+static void  pid_reset(void);
+static void  motor_set_speed(int16_t left_front, int16_t right_front,
+                             int16_t left_rear,  int16_t right_rear);
+static void  bt_send(const char *str);
+static void  read_encoder_distance(void);
+static void  usb_printf(const char *fmt, ...);
+static void  log_data(uint32_t tick, float yaw, float gyro, float distance);
+static void  dump_log(void);
+
+/* ========== 标量卡尔曼滤波 ========== */
+static float kalman_filter(float z_meas, float gyro_rate, float dt,
+                           float R, float Q)
+{
+    float x_pred = x_angle + gyro_rate * dt;
+    float P_pred = P_cov + Q;
+    float K_gain = P_pred / (P_pred + R);
+    float x_new  = x_pred + K_gain * (z_meas - x_pred);
+    float P_new  = (1.0f - K_gain) * P_pred;
+    x_angle = x_new;
+    P_cov   = P_new;
+    return x_angle;
+}
+
+/* ========== MPU6050 突发读取 (14 字节) ========== */
+static void read_mpu6050(MPU6050_Data_t *data)
+{
+    uint8_t buf[14];
+    HAL_I2C_Mem_Read(&hi2c1, MPU6050_ADDR, MPU6050_ACCEL_XOUT_H,
+                     I2C_MEMADD_SIZE_8BIT, buf, 14, 100);
+    data->ax   = (int16_t)(buf[0] << 8 | buf[1]);
+    data->ay   = (int16_t)(buf[2] << 8 | buf[3]);
+    data->az   = (int16_t)(buf[4] << 8 | buf[5]);
+    data->temp = (float)(buf[6] << 8 | buf[7]) / 340.0f + 36.53f;
+    data->gx   = (int16_t)(buf[8]  << 8 | buf[9]);
+    data->gy   = (int16_t)(buf[10] << 8 | buf[11]);
+    data->gz   = (int16_t)(buf[12] << 8 | buf[13]);
+}
+
+/* ========== 加速度计角度 ========== */
+static float compute_acc_angle(int16_t ax, int16_t ay, int16_t az)
+{
+    (void)az;
+    float ax_g = ax / 16384.0f;
+    float ay_g = ay / 16384.0f;
+    return atan2f(ay_g, ax_g) * 180.0f / M_PI;
+}
+
+/* ========== 加速度幅值 ========== */
+static float compute_acc_magnitude(int16_t ax, int16_t ay, int16_t az)
+{
+    float ax_g = ax / 16384.0f;
+    float ay_g = ay / 16384.0f;
+    float az_g = az / 16384.0f;
+    return sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
+}
+
+/* ========== 加速度幅值滑动方差 ========== */
+static float compute_acc_variance(void)
+{
+    float sum = 0.0f;
+    for (uint8_t i = 0; i < ACC_WINDOW_SIZE; i++)
+        sum += acc_buffer[i];
+    float mean = sum / ACC_WINDOW_SIZE;
+    float var = 0.0f;
+    for (uint8_t i = 0; i < ACC_WINDOW_SIZE; i++) {
+        float diff = acc_buffer[i] - mean;
+        var += diff * diff;
+    }
+    return var / ACC_WINDOW_SIZE;
+}
+
+/* ========== 自适应 Q 值 ========== */
+static float compute_adaptive_Q(float acc_variance)
+{
+#if ADAPTIVE_ENABLE == 0
+    (void)acc_variance;
+    return Q_VAL;
+#else
+    if (acc_variance <= MOTION_THRESHOLD)
+        return Q_BASE;
+    float ratio = (acc_variance - MOTION_THRESHOLD) / MOTION_THRESHOLD;
+    if (ratio > 1.0f) ratio = 1.0f;
+    return Q_BASE * (1.0f + (Q_SCALE_MAX - 1.0f) * ratio);
+#endif
+}
+
+/* ========== PID 控制器 ========== */
+static void pid_control(float target, float current, float dt,
+                        int16_t *left_pwm, int16_t *right_pwm)
+{
+    static float Kp = 2.0f, Ki = 0.0f, Kd = 0.5f;
+
+    float error = target - current;
+    pid_integral += error * dt;
+    if (pid_integral >  50.0f) pid_integral =  50.0f;
+    if (pid_integral < -50.0f) pid_integral = -50.0f;
+    float derivative = (error - pid_prev_error) / dt;
+    pid_prev_error = error;
+    float output = Kp * error + Ki * pid_integral + Kd * derivative;
+
+    int16_t base_speed = 800;
+    *left_pwm  = base_speed - (int16_t)output;
+    *right_pwm = base_speed + (int16_t)output;
+
+    if (*left_pwm  > 1500) *left_pwm  = 1500;
+    if (*left_pwm  < -1500) *left_pwm  = -1500;
+    if (*right_pwm > 1500) *right_pwm = 1500;
+    if (*right_pwm < -1500) *right_pwm = -1500;
+}
+
+static void pid_reset(void)
+{
+    pid_integral = 0.0f;
+    pid_prev_error = 0.0f;
+    turn_integral = 0.0f;
+}
+
+/* ========== AT8236 软件 I2C (bit-bang, PB10-SCL, PB11-SDA) ========== */
+#define I2C2_SCL_PIN  GPIO_PIN_10
+#define I2C2_SDA_PIN  GPIO_PIN_11
+#define I2C2_PORT     GPIOB
+
+static void sw_i2c_delay(void) {
+    volatile uint32_t i = 4;
+    while (i--);
+}
+
+static void sw_i2c_scl_low(void)  { HAL_GPIO_WritePin(I2C2_PORT, I2C2_SCL_PIN, GPIO_PIN_RESET); }
+static void sw_i2c_scl_high(void) { HAL_GPIO_WritePin(I2C2_PORT, I2C2_SCL_PIN, GPIO_PIN_SET); }
+static void sw_i2c_sda_low(void)  { HAL_GPIO_WritePin(I2C2_PORT, I2C2_SDA_PIN, GPIO_PIN_RESET); }
+static void sw_i2c_sda_high(void) { HAL_GPIO_WritePin(I2C2_PORT, I2C2_SDA_PIN, GPIO_PIN_SET); }
+static uint8_t sw_i2c_read_sda(void) {
+    return (uint8_t)HAL_GPIO_ReadPin(I2C2_PORT, I2C2_SDA_PIN);
+}
+
+static void sw_i2c_init(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    gpio.Pin = I2C2_SCL_PIN | I2C2_SDA_PIN;
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(I2C2_PORT, &gpio);
+    sw_i2c_scl_high();
+    sw_i2c_sda_high();
+}
+
+static int sw_i2c_start(void)
+{
+    sw_i2c_sda_high();
+    sw_i2c_delay();
+    sw_i2c_scl_high();
+    sw_i2c_delay();
+    sw_i2c_sda_low();
+    sw_i2c_delay();
+    sw_i2c_scl_low();
+    return 1;
+}
+
+static void sw_i2c_stop(void)
+{
+    sw_i2c_scl_low();
+    sw_i2c_sda_low();
+    sw_i2c_delay();
+    sw_i2c_scl_high();
+    sw_i2c_delay();
+    sw_i2c_sda_high();
+    sw_i2c_delay();
+}
+
+static int sw_i2c_wait_ack(void)
+{
+    uint32_t timeout = 50;
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin = I2C2_SDA_PIN;
+    gpio.Mode = GPIO_MODE_INPUT;
+    gpio.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(I2C2_PORT, &gpio);
+
+    sw_i2c_scl_high();
+    sw_i2c_delay();
+    while (sw_i2c_read_sda() && timeout--) {
+        sw_i2c_delay();
+    }
+    sw_i2c_scl_low();
+
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(I2C2_PORT, &gpio);
+
+    return (timeout > 0) ? 1 : 0;
+}
+
+static void sw_i2c_send_byte(uint8_t data)
+{
+    for (int i = 0; i < 8; i++) {
+        if (data & 0x80)
+            sw_i2c_sda_high();
+        else
+            sw_i2c_sda_low();
+        data <<= 1;
+        sw_i2c_delay();
+        sw_i2c_scl_high();
+        sw_i2c_delay();
+        sw_i2c_scl_low();
+        sw_i2c_delay();
+    }
+}
+
+static int sw_i2c_write(uint8_t addr, uint8_t reg, uint8_t len, uint8_t *data)
+{
+    if (!sw_i2c_start()) return 0;
+    sw_i2c_send_byte(addr << 1);
+    if (!sw_i2c_wait_ack()) { sw_i2c_stop(); return 0; }
+    sw_i2c_send_byte(reg);
+    if (!sw_i2c_wait_ack()) { sw_i2c_stop(); return 0; }
+    for (uint8_t i = 0; i < len; i++) {
+        sw_i2c_send_byte(data[i]);
+        if (!sw_i2c_wait_ack()) { sw_i2c_stop(); return 0; }
+    }
+    sw_i2c_stop();
+    return 1;
+}
+
+/* ========== I2C 读取 1 字节 ========== */
+static uint8_t sw_i2c_read_byte(uint8_t nack)
+{
+    uint8_t data = 0;
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin = I2C2_SDA_PIN;
+    gpio.Mode = GPIO_MODE_INPUT;
+    gpio.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(I2C2_PORT, &gpio);
+
+    for (int i = 0; i < 8; i++) {
+        sw_i2c_scl_high();
+        sw_i2c_delay();
+        data = (data << 1) | sw_i2c_read_sda();
+        sw_i2c_scl_low();
+        sw_i2c_delay();
+    }
+
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(I2C2_PORT, &gpio);
+
+    if (nack) sw_i2c_sda_high(); else sw_i2c_sda_low();
+    sw_i2c_delay();
+    sw_i2c_scl_high();
+    sw_i2c_delay();
+    sw_i2c_scl_low();
+    sw_i2c_delay();
+
+    return data;
+}
+
+/* ========== I2C 联合读取: 写 reg, STOP, START, 读 len 字节 ========== */
+static int sw_i2c_read(uint8_t addr, uint8_t reg, uint8_t len, uint8_t *buf)
+{
+    if (!sw_i2c_start()) return 0;
+    sw_i2c_send_byte(addr << 1);
+    if (!sw_i2c_wait_ack()) { sw_i2c_stop(); return 0; }
+    sw_i2c_send_byte(reg);
+    if (!sw_i2c_wait_ack()) { sw_i2c_stop(); return 0; }
+    sw_i2c_stop();   /* STOP before START (兼容部分I2C从机) */
+    if (!sw_i2c_start()) return 0;
+    sw_i2c_send_byte(addr << 1 | 1);
+    if (!sw_i2c_wait_ack()) { sw_i2c_stop(); return 0; }
+    for (uint8_t i = 0; i < len; i++)
+        buf[i] = sw_i2c_read_byte(i == len - 1);
+    sw_i2c_stop();
+    return 1;
+}
+
+/* ========== AT8236 电机驱动 — 四路独立 PWM 写 ========== */
+static void motor_set_speed(int16_t m1, int16_t m2,
+                            int16_t m3, int16_t m4)
+{
+    uint8_t data[8];
+    #define PWM_CLAMP(x) ((x) > 1500 ? 1500 : ((x) < -1500 ? -1500 : (x)))
+    int16_t speeds[4] = { PWM_CLAMP(m1), PWM_CLAMP(m2),
+                          PWM_CLAMP(m3), PWM_CLAMP(m4) };
+    for (int i = 0; i < 4; i++) {
+        data[i*2]   = (speeds[i] >> 8) & 0xFF;
+        data[i*2+1] = speeds[i] & 0xFF;
+    }
+    #undef PWM_CLAMP
+    sw_i2c_write(AT8236_I2C_ADDR >> 1, AT8236_REG_PWM, 8, data);
+    (void)at8236_ok;
+}
+
+/* ========== printf 重定向 (USART1) ========== */
+int __io_putchar(int ch)
+{
+    uint8_t c = (uint8_t)ch;
+    HAL_UART_Transmit(&huart1, &c, 1, 10);
+    return ch;
+}
+
+static void usb_printf(const char *fmt, ...)
+{
+    char buf[128];
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (len > 0)
+        HAL_UART_Transmit(&huart1, (uint8_t *)buf,
+                          (uint16_t)(len < (int)sizeof(buf) ? len : sizeof(buf)), 50);
+}
+
+/* ========== 蓝牙发送 ========== */
+static void bt_send(const char *str)
+{
+    HAL_UART_Transmit(&huart2, (uint8_t *)str, strlen(str), 100);
+}
+
+/* ========== 陀螺仪零偏校准 (增强版) ========== */
+static void calibrate_gyro(void)
+{
+    const int warmup_ms = 3000;
+    const int samples = 300;
+    MPU6050_Data_t d;
+    usb_printf("[PID] Warming up gyro (%d ms)...\r\n", warmup_ms);
+    HAL_Delay(warmup_ms);
+
+    for (int attempt = 0; attempt < 3; attempt++) {
+        float sum_z = 0.0f;
+        usb_printf("[PID] Calibrating (%d samples, attempt %d)...\r\n", samples, attempt + 1);
+        for (int i = 0; i < samples; i++) {
+            read_mpu6050(&d);
+            sum_z += d.gz;
+            HAL_Delay(5);
+        }
+        gyro_bias_z = sum_z / samples;
+        float bias_dps = gyro_bias_z / 131.0f;
+        usb_printf("[PID] Gyro bias Z: %.1f (%.3f dps)\r\n", gyro_bias_z, bias_dps);
+        if (fabsf(bias_dps) < 3.0f)
+            return;   /* 偏置在合理范围内, 接受 */
+        usb_printf("[PID] Bias too large, retrying...\r\n");
+    }
+    usb_printf("[PID] WARNING: Gyro bias still large after retries\r\n");
+}
+
+/* ========== 编码器距离测量 ========== */
+static void read_encoder_distance(void)
+{
+    uint8_t buf[4];
+    if (at8236_ok == 0) {
+        total_distance_mm = -1.0f;
+        encoder_yaw = 0.0f;
+        return;
+    }
+    if (!sw_i2c_read(0x26, 0x20, 4, buf))  return;
+    int32_t m1 = ((int32_t)buf[0] << 24) | ((int32_t)buf[1] << 16)
+               | ((int32_t)buf[2] << 8)  | (int32_t)buf[3];
+    if (!sw_i2c_read(0x26, 0x24, 4, buf))  return;
+    int32_t m2 = ((int32_t)buf[0] << 24) | ((int32_t)buf[1] << 16)
+               | ((int32_t)buf[2] << 8)  | (int32_t)buf[3];
+    if (!enc_initialized) {
+        enc_m1_offset = m1; enc_m2_offset = m2;
+        enc_initialized = 1;
+        encoder_yaw = 0.0f;
+        return;
+    }
+    int32_t left_pulses  = m1 - enc_m1_offset;
+    int32_t right_pulses = m2 - enc_m2_offset;
+    total_distance_mm = (float)(left_pulses + right_pulses) / 2.0f * MM_PER_PULSE;
+    /* 差速转角: ∆θ (deg) = (d_right - d_left) / L * 180/π */
+    float d_left  = (float)left_pulses  * MM_PER_PULSE;
+    float d_right = (float)right_pulses * MM_PER_PULSE;
+    encoder_yaw = (d_right - d_left) / WHEEL_BASE_MM * 180.0f / M_PI;
+}
+
+/* ========== W25Q64 记录数据 ========== */
+static void log_data(uint32_t tick, float yaw, float gyro, float distance)
+{
+    if (!w25q_ok) return;
+    if (log_count >= LOG_MAX_RECORDS) return;
+
+    uint8_t rec[LOG_RECORD_SIZE];
+    uint32_t u_tick  = tick;
+    int16_t  s_yaw   = (int16_t)(yaw * 100.0f);
+    int16_t  s_gyro  = (int16_t)(gyro * 100.0f);
+    int32_t  s_dist  = (int32_t)(distance * 10.0f);
+
+    rec[0]  = (u_tick >> 24) & 0xFF;
+    rec[1]  = (u_tick >> 16) & 0xFF;
+    rec[2]  = (u_tick >> 8)  & 0xFF;
+    rec[3]  = u_tick & 0xFF;
+
+    rec[4]  = (s_yaw >> 8) & 0xFF;
+    rec[5]  = s_yaw & 0xFF;
+
+    rec[6]  = (s_gyro >> 8) & 0xFF;
+    rec[7]  = s_gyro & 0xFF;
+
+    rec[8]  = (s_dist >> 24) & 0xFF;
+    rec[9]  = (s_dist >> 16) & 0xFF;
+    rec[10] = (s_dist >> 8)  & 0xFF;
+    rec[11] = s_dist & 0xFF;
+
+    rec[12] = PARAM_SET;
+    rec[13] = (logging_enabled << 0) | (at8236_ok << 1);
+    rec[14] = 0;
+    rec[15] = 0;
+
+    uint32_t addr = LOG_ADDR_START + log_count * LOG_RECORD_SIZE;
+    W25Q64_Write(addr, rec, LOG_RECORD_SIZE);
+    log_count++;
+    (void)rec;  /* prevent unused warning during startup before init */
+}
+
+/* ========== 导出 W25Q64 数据到串口 ========== */
+static void dump_log(void)
+{
+    if (!w25q_ok) {
+        usb_printf("[LOG] W25Q64 not available\r\n");
+        return;
+    }
+    /* Scan flash to find valid records (stop at erased = 0xFF) */
+    uint8_t rec[LOG_RECORD_SIZE];
+    uint32_t count = 0;
+    uint32_t max_addr = LOG_ADDR_START + LOG_MAX_RECORDS * LOG_RECORD_SIZE;
+    for (uint32_t addr = LOG_ADDR_START; addr < max_addr; addr += LOG_RECORD_SIZE) {
+        W25Q64_Read(addr, rec, LOG_RECORD_SIZE);
+        if (rec[0] == 0xFF && rec[1] == 0xFF && rec[2] == 0xFF && rec[3] == 0xFF)
+            break;  /* erased/unwritten */
+        count++;
+    }
+    usb_printf("[LOG] Found %lu records in flash\r\n", (unsigned long)count);
+    for (uint32_t i = 0; i < count; i++) {
+        W25Q64_Read(LOG_ADDR_START + i * LOG_RECORD_SIZE, rec, LOG_RECORD_SIZE);
+        uint32_t tick = ((uint32_t)rec[0] << 24) | ((uint32_t)rec[1] << 16)
+                      | ((uint32_t)rec[2] << 8)  | rec[3];
+        float yaw   = (int16_t)((rec[4] << 8) | rec[5]) / 100.0f;
+        float gyro  = (int16_t)((rec[6] << 8) | rec[7]) / 100.0f;
+        float dist  = (int32_t)((uint32_t)rec[8] << 24 | (uint32_t)rec[9] << 16
+                               | (uint32_t)rec[10] << 8 | rec[11]) / 10.0f;
+        usb_printf("L,%lu,%.2f,%.2f,%.0f\r\n",
+                   (unsigned long)tick, yaw, gyro, dist);
+    }
+    usb_printf("[LOG] Dump complete (%lu records)\r\n", (unsigned long)count);
+}
+
+/* ========== 主函数 ========== */
+int main(void)
+{
+    HAL_Init();
+    SystemClock_Config();
+    MX_GPIO_Init();
+    MX_I2C1_Init();
+    MX_I2C2_Init();
+    MX_USART1_UART_Init();
+    MX_USART2_UART_Init();
+
+    usb_printf("\r\n[PID] 亚博智能底盘 --- 卡尔曼+PID 控制\r\n");
+    usb_printf("[PID] PARAM_SET = %d\r\n", PARAM_SET);
+
+    /* ---- MPU6050 初始化 ---- */
+    {
+        uint8_t whoami = 0;
+        HAL_I2C_Mem_Read(&hi2c1, MPU6050_ADDR, MPU6050_WHO_AM_I,
+                         I2C_MEMADD_SIZE_8BIT, &whoami, 1, 100);
+        if (whoami != 0x68) {
+            usb_printf("[ERR] MPU6050 not found (0x%02X)\r\n", whoami);
+            Error_Handler();
+        }
+        uint8_t val = 0x00;
+        HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_PWR_MGMT_1,
+                          I2C_MEMADD_SIZE_8BIT, &val, 1, 100);
+        HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_GYRO_CONFIG,
+                          I2C_MEMADD_SIZE_8BIT, &val, 1, 100);
+        HAL_I2C_Mem_Write(&hi2c1, MPU6050_ADDR, MPU6050_ACCEL_CONFIG,
+                          I2C_MEMADD_SIZE_8BIT, &val, 1, 100);
+        usb_printf("[PID] MPU6050 OK\r\n");
+    }
+
+    calibrate_gyro();
+
+    /* ---- AT8236 驱动板检测与初始化 (软件 I2C) ---- */
+    HAL_I2C_MspDeInit(&hi2c2);
+    sw_i2c_init();
+    HAL_Delay(5);
+    {
+        uint8_t test_ok = 0;
+        if (sw_i2c_start()) {
+            sw_i2c_send_byte(0x26 << 1);
+            test_ok = sw_i2c_wait_ack();
+            sw_i2c_stop();
+        }
+        if (test_ok) {
+            usb_printf("[PID] AT8236 driver board detected (0x26)\r\n");
+            at8236_ok = 1;
+            uint8_t cfg_motor_type[] = {0, 2};
+            uint8_t cfg_phase[]      = {0, 20};
+            uint8_t cfg_pline[]      = {0, 13};
+            float wd = 48.00f;
+            uint8_t cfg_wheel[4];
+            memcpy(cfg_wheel, &wd, 4);
+            uint8_t cfg_deadzone[]   = {0x06, 0x40};
+            sw_i2c_write(0x26, 0x01, 2, cfg_motor_type); HAL_Delay(10);
+            sw_i2c_write(0x26, 0x04, 2, cfg_phase);      HAL_Delay(10);
+            sw_i2c_write(0x26, 0x03, 2, cfg_pline);      HAL_Delay(10);
+            sw_i2c_write(0x26, 0x05, 4, cfg_wheel);      HAL_Delay(10);
+            sw_i2c_write(0x26, 0x02, 2, cfg_deadzone);   HAL_Delay(10);
+            usb_printf("[PID] Motor configured (310/20:1/48mm)\r\n");
+        } else {
+            usb_printf("[WARN] AT8236 not found\r\n");
+        }
+    }
+	/* ---- W25Q64 SPI Flash Init and Test (diagnostic only) ---- */
+
+	w25q_ok = W25Q64_Init();
+	if (w25q_ok) {
+		usb_printf("[W25Q] Init OK\r\n");
+		uint8_t tx[8] = {0xA5, 0x5A, 0x00, 0xFF, 0x12, 0x34, 0x56, 0x78};
+		uint8_t rx[8] = {0};
+		W25Q64_Write(W25Q64_TOTAL_SIZE - 256, tx, 8);
+		W25Q64_Read(W25Q64_TOTAL_SIZE - 256, rx, 8);
+		if (memcmp(tx, rx, 8) == 0)
+			usb_printf("[W25Q] R/W test PASS\r\n");
+		else
+			usb_printf("[W25Q] R/W test FAIL\r\n");
+	} else {
+		usb_printf("[W25Q] Init FAIL\r\n");
+	}
+    for (uint8_t i = 0; i < ACC_WINDOW_SIZE; i++)
+        acc_buffer[i] = 1.0f;
+
+    /* ---- 等待串口指令启动 ---- */
+    motor_enabled = 0;
+    logging_enabled = 0;
+    usb_printf("[LOG] Awaiting command (START=straight, T<angle>=turn)\r\n");
+    uint32_t boot_tick = HAL_GetTick();
+    uint8_t  auto_started = 0;
+    uint8_t  serial_activity = 0;
+
+    uint32_t last_tick = HAL_GetTick();
+    int16_t left_pwm = 0, right_pwm = 0;
+
+    /* ========== 主控制循环 (100 Hz) ========== */
+    while (1) {
+        uint32_t now = HAL_GetTick();
+        if (HAL_GetTick() - last_tick < SAMPLE_PERIOD_MS)
+            continue;
+
+        float dt = (now - last_tick) / 1000.0f;
+        if (dt > 0.02f) dt = 0.01f;
+	    /* Auto-start T 90 after 3s (30s if serial data received) */
+	    uint32_t autostart_delay = serial_activity ? 600000 : 3000;
+	    if (!auto_started && !motor_enabled && (HAL_GetTick() - boot_tick > autostart_delay)) {
+	        log_count = 0;
+	        total_distance_mm = 0.0f;
+	        encoder_yaw = 0.0f;
+	        enc_initialized = 0;
+	        turn_target_abs = current_yaw + 90.0f;
+	        target_yaw = turn_target_abs;
+	        turn_mode = 1;
+	        motor_enabled = 1;
+	        logging_enabled = 1;
+	        run_start_tick = HAL_GetTick();
+	        pid_reset();
+		auto_started = 1;
+		usb_printf("[LOG] Auto T 90 (target=%.1f)\r\n", turn_target_abs);
+	    }
+        last_tick = now;
+
+        /* 步骤 1: 读取 MPU6050 */
+        read_mpu6050(&mpu_data);
+
+        /* 步骤 2-4: 加速度计 + 滑动窗口 + 自适应 Q */
+        float acc_angle = compute_acc_angle(mpu_data.ax, mpu_data.ay, mpu_data.az);
+        float acc_mag = compute_acc_magnitude(mpu_data.ax, mpu_data.ay, mpu_data.az);
+        acc_buffer[buf_idx] = acc_mag;
+        buf_idx = (buf_idx + 1) % ACC_WINDOW_SIZE;
+        float acc_var = compute_acc_variance();
+        float Q_adaptive = compute_adaptive_Q(acc_var);
+
+        /* 步骤 5: 角度估计 */
+        float gyro_z_dps = (mpu_data.gz - gyro_bias_z) / 131.0f;
+        current_yaw += gyro_z_dps * dt;
+        float kalman_yaw = kalman_filter(acc_angle, gyro_z_dps, dt,
+                                         R_VAL, Q_adaptive);
+
+        /* 步骤 6: PID 计算 */
+        if (turn_mode) {
+            /* 原地转: 左轮反转, 右轮正转, base_speed=0 */
+            float error = turn_target_abs - current_yaw;
+            float Kp_turn = 20.0f;
+            float Ki_turn = 0.5f;   /* 积分项, 克服电机死区 */
+            turn_integral += error * dt;
+            if (turn_integral > 500.0f) turn_integral = 500.0f;
+            if (turn_integral < -500.0f) turn_integral = -500.0f;
+            int16_t turn_out = (int16_t)(Kp_turn * error + Ki_turn * turn_integral);
+            if (turn_out > 1000) turn_out = 1000;
+            if (turn_out < -1000) turn_out = -1000;
+            left_pwm  =  turn_out;  /* 左轮正转 */
+            right_pwm = -turn_out;  /* 右轮反转 */
+        } else {
+            pid_control(target_yaw, current_yaw, dt, &left_pwm, &right_pwm);
+        }
+
+        /* 步骤 7: 编码器测距 + 转弯完成检测 + 自动停车 */
+        read_encoder_distance();
+
+        /* 转弯完成: 当前偏航接近目标 ±1.5° */
+        if (turn_mode && fabsf(current_yaw - turn_target_abs) < 1.5f) {
+            usb_printf("[LOG] Turn complete (yaw=%.1f, enc=%.1f)\r\n",
+                       current_yaw, encoder_yaw);
+            left_pwm = 0; right_pwm = 0;
+            motor_enabled = 0;
+            turn_mode = 0;
+            logging_enabled = 0;  /* 停止记录, 准备发 DUMP */
+            pid_reset();
+        }
+
+        /* 直线模式: 5米距离 / 30秒超时停车 */
+        if (!turn_mode && motor_enabled) {
+            if (total_distance_mm >= 5000.0f ||
+                HAL_GetTick() - run_start_tick >= 30000) {
+                if (total_distance_mm < 5000.0f)
+                    usb_printf("[LOG] Timeout stop (%lu ms)\r\n",
+                               (unsigned long)(HAL_GetTick() - run_start_tick));
+                left_pwm = 0; right_pwm = 0;
+                target_yaw = current_yaw;
+                logging_enabled = 0;
+                motor_enabled = 0;
+            }
+        }
+
+        /* 步骤 8: 驱动电机 (待机时锁定输出) */
+        if (!motor_enabled)
+            left_pwm = right_pwm = 0;
+        motor_set_speed(left_pwm, right_pwm, left_pwm, right_pwm);
+
+        /* 步骤 9: 串口输出 (100 Hz, CSV) */
+        usb_printf("%c,%lu,%.2f,%.2f,%.2f,%.2f,%.5f,%.3f,%u,%.0f,%.2f\r\n",
+                    (PARAM_SET == 4) ? 'G' : 'K',
+                    (unsigned long)now,
+                    current_yaw, kalman_yaw, acc_angle, gyro_z_dps,
+                    Q_adaptive, acc_var, (unsigned)at8236_ok,
+                    (double)total_distance_mm,
+                    (double)encoder_yaw);
+
+        /* 步骤 10: 记录到 W25Q64 (纯陀螺仪 yaw, 用于实验对比) */
+        if (logging_enabled)
+            log_data(now, current_yaw, gyro_z_dps, total_distance_mm);
+
+        /* 步骤 11: 蓝牙输出 (20 Hz, 精简) */
+        {
+            static uint8_t bt_div = 0;
+            if (++bt_div >= 5) {
+                bt_div = 0;
+                char bt_buf[64];
+                snprintf(bt_buf, sizeof(bt_buf),
+                    "%lu,%.2f,%.2f,%.0f\r\n",
+                    (unsigned long)now,
+                    current_yaw, gyro_z_dps,
+                    (double)total_distance_mm);
+                bt_send(bt_buf);
+            }
+        }
+
+        /* 步骤 12: 串口命令处理 (中断 RX 环形缓冲区) */
+        {
+            static uint8_t cmd_buf[32];
+            static uint8_t cmd_idx = 0;
+            int ch;
+            while ((ch = uart_rx_getc()) >= 0) {
+                serial_activity = 1;
+                if (ch == '\r' || ch == '\n') {
+                    cmd_buf[cmd_idx] = '\0';
+                    if (strcmp((char *)cmd_buf, "DUMP") == 0) {
+                        dump_log();
+                    } else if (strcmp((char *)cmd_buf, "REC") == 0) {
+                        usb_printf("[REC] kalman=%.2f  enc=%.2f  diff=%.2f\r\n",
+                                   kalman_yaw, encoder_yaw, kalman_yaw - encoder_yaw);
+                    } else if (strcmp((char *)cmd_buf, "ENC") == 0) {
+                        uint8_t eb[4];
+                        int r1 = sw_i2c_read(0x26, 0x01, 2, eb);
+                        usb_printf("[ENC] cfg_0x01 read=%d val=0x%02x,0x%02x\r\n",
+                                   r1, eb[0], eb[1]);
+                        int r2 = sw_i2c_read(0x26, 0x20, 4, eb);
+                        int32_t m1 = r2 ? ((int32_t)eb[0]<<24|(int32_t)eb[1]<<16|(int32_t)eb[2]<<8|eb[3]) : -1;
+                        int r3 = sw_i2c_read(0x26, 0x24, 4, eb);
+                        int32_t m2 = r3 ? ((int32_t)eb[0]<<24|(int32_t)eb[1]<<16|(int32_t)eb[2]<<8|eb[3]) : -1;
+                        usb_printf("[ENC] M1 read=%d val=%ld  M2 read=%d val=%ld\r\n",
+                                   r2, (long)m1, r3, (long)m2);
+                    } else if (strcmp((char *)cmd_buf, "START") == 0) {
+                        log_count = 0;
+                        logging_enabled = 1;
+                        motor_enabled = 1;
+                        run_start_tick = HAL_GetTick();
+                        total_distance_mm = 0.0f;
+                        encoder_yaw = 0.0f;
+                        current_yaw = 0.0f;
+                        target_yaw = 0.0f;
+                        enc_initialized = 0;
+                        usb_printf("[LOG] Running...\r\n");
+                    } else if (strcmp((char *)cmd_buf, "STOP") == 0) {
+                        logging_enabled = 0;
+                        motor_enabled = 0;
+                        turn_mode = 0;
+                        usb_printf("[LOG] Stopped (%lu records)\r\n",
+                                   (unsigned long)log_count);
+                    } else if (strncmp((char *)cmd_buf, "T ", 2) == 0 ||
+                               strncmp((char *)cmd_buf, "TURN ", 5) == 0) {
+                        const char *p = (strncmp((char *)cmd_buf, "TURN ", 5) == 0)
+                                        ? (char *)cmd_buf + 5 : (char *)cmd_buf + 2;
+                        float angle = atof(p);
+                        if (angle < -360.0f) angle = -360.0f;
+                        if (angle > 360.0f)  angle = 360.0f;
+                        log_count = 0;
+                        total_distance_mm = 0.0f;
+                        encoder_yaw = 0.0f;
+                        enc_initialized = 0;
+                        turn_target_abs = current_yaw + angle;
+                        target_yaw = turn_target_abs;
+                        turn_mode = 1;
+                        motor_enabled = 1;
+                        logging_enabled = 1;
+                        run_start_tick = HAL_GetTick();
+                        pid_reset();
+                        usb_printf("[LOG] Turn %.1f deg (target=%.1f)\r\n",
+                                   angle, turn_target_abs);
+                    } else if (strcmp((char *)cmd_buf, "ERASE") == 0) {
+                        W25Q64_EraseSector(LOG_ADDR_START);
+                        log_count = 0;
+                        usb_printf("[LOG] First sector erased\r\n");
+                    } else if (strcmp((char *)cmd_buf, "ERASEALL") == 0) {
+                        usb_printf("[LOG] Erasing entire chip (15-30s)...\r\n");
+                        W25Q64_EraseChip();
+                        log_count = 0;
+                        usb_printf("[LOG] Chip erased\r\n");
+                    } else if (cmd_idx > 0) {
+                        usb_printf("[CMD] Unknown: %s\r\n", cmd_buf);
+                    }
+                    cmd_idx = 0;
+                } else if (ch >= ' ' && cmd_idx < sizeof(cmd_buf) - 1) {
+                    cmd_buf[cmd_idx++] = ch;
+                }
+            }  /* while uart_rx_getc */
+        }
+    }
+}
+
+/* ========== 系统时钟配置 (HSE 8MHz -> PLL -> 72MHz) ========== */
+void SystemClock_Config(void)
+{
+    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+    RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
+    RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+    RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
+    if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK) {
+        RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+        RCC_OscInitStruct.HSEState = RCC_HSE_OFF;
+        RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+        RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
+        RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL16;
+        if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+            Error_Handler();
+    }
+
+    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
+                                | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+    RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+    if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+        Error_Handler();
+}
+
+/* ========== GPIO 初始化 ========== */
+void MX_GPIO_Init(void)
+{
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
+    GPIO_InitStruct.Pin = GPIO_PIN_13;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+}
+
+/* ========== I2C1 初始化 (MPU6050, 100 kHz) ========== */
+void MX_I2C1_Init(void)
+{
+    hi2c1.Instance = I2C1;
+    hi2c1.Init.ClockSpeed = 100000;
+    hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+    hi2c1.Init.OwnAddress1 = 0;
+    hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+    hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+    hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+    hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+    if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+        Error_Handler();
+}
+
+/* ========== I2C2 初始化 (AT8236, 100 kHz) ========== */
+void MX_I2C2_Init(void)
+{
+    hi2c2.Instance = I2C2;
+    hi2c2.Init.ClockSpeed = 100000;
+    hi2c2.Init.DutyCycle = I2C_DUTYCYCLE_2;
+    hi2c2.Init.OwnAddress1 = 0;
+    hi2c2.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+    hi2c2.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+    hi2c2.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+    hi2c2.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+    if (HAL_I2C_Init(&hi2c2) != HAL_OK)
+        Error_Handler();
+}
+
+/* ========== USART1 初始化 (115200 bps) ========== */
+void MX_USART1_UART_Init(void)
+{
+    huart1.Instance = USART1;
+    huart1.Init.BaudRate = 115200;
+    huart1.Init.WordLength = UART_WORDLENGTH_8B;
+    huart1.Init.StopBits = UART_STOPBITS_1;
+    huart1.Init.Parity = UART_PARITY_NONE;
+    huart1.Init.Mode = UART_MODE_TX_RX;
+    huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+    huart1.Init.OverSampling = UART_OVERSAMPLING_16;
+    if (HAL_UART_Init(&huart1) != HAL_OK)
+        Error_Handler();
+    HAL_UART_Receive_IT(&huart1, &rx_it_byte, 1);  /* enable RX interrupt */
+}
+
+/* ========== 蓝牙 USART2 初始化 (HC-06, 9600 baud) ========== */
+void MX_USART2_UART_Init(void)
+{
+    huart2.Instance = USART2;
+    huart2.Init.BaudRate = 9600;
+    huart2.Init.WordLength = UART_WORDLENGTH_8B;
+    huart2.Init.StopBits = UART_STOPBITS_1;
+    huart2.Init.Parity = UART_PARITY_NONE;
+    huart2.Init.Mode = UART_MODE_TX_RX;
+    huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+    huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+    if (HAL_UART_Init(&huart2) != HAL_OK)
+        Error_Handler();
+}
+
+/* ========== 错误处理 ========== */
+void Error_Handler(void)
+{
+    __disable_irq();
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+    while (1) {
+        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+        for (volatile uint32_t i = 0; i < 500000; i++);
+    }
+}
+
+#ifdef USE_FULL_ASSERT
+void assert_failed(uint8_t *file, uint32_t line)
+{
+    usb_printf("[ASSERT] %s:%lu\r\n", file, line);
+}
+#endif

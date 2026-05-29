@@ -1,0 +1,12 @@
+Allan Variance Analysis Results
+File: experiments/data/experiment1_static_2h.csv
+Channel: gz_dps
+Sample Rate: 100.0 Hz
+Date: 2026-04-30T21:07:01.708471
+==================================================
+ARW:  6.084414 бу/б╠h
+BI:   6.496770e-03 бу/s
+R_opt: 1.028336e-04
+==================================================
+Raw data points: 719961
+Duration: 7200s (2.00h)
