@@ -1,0 +1,147 @@
+namespace Mpu6050Host.Core.Protocol;
+
+/// <summary>串口协议常量（与 STM32 固件 / Python 版上位机保持一致）。</summary>
+public static class ProtocolConstants
+{
+    // 帧类型 (uint16, big-endian)
+    public const ushort FrameQuatAccel = 0xAA55; // 30B 四元数+加速度帧
+    public const ushort FrameRaw6Axis  = 0xAADD; // 20B 原始 6 轴帧
+
+    // 帧尺寸
+    public const int QuatFrameSize      = 30;
+    public const int QuatPayloadLen     = 24;
+    public const int RawFrameSize       = 20;
+    public const int RawPayloadLen      = 18;   // CRC 覆盖的字节数 (header 6 + data 12)
+
+    // 数据转换比例
+    public const double AccelLsbPerG   = 16384.0; // ±2g 量程
+    public const double GyroLsbPerDps  = 131.0;   // ±250dps 量程 (FS=0)
+    public const double AccelToMg      = 1000.0 / AccelLsbPerG;
+    public const double DegToRad       = Math.PI / 180.0;
+    public const double RadToDeg       = 180.0 / Math.PI;
+
+    // 通信
+    public const int    DefaultBaud    = 460800;
+    public const byte   AckByte        = 0xA5;
+}
+
+/// <summary>CRC16-CCITT (poly=0x1021, init=0xFFFF)，与 Python 版 crc16() 完全一致。</summary>
+public static class Crc16
+{
+    public static ushort Compute(byte[] data, int offset, int length)
+    {
+        ushort crc = 0xFFFF;
+        int end = offset + length;
+        for (int i = offset; i < end; i++)
+        {
+            crc ^= (ushort)(data[i] << 8);
+            for (int b = 0; b < 8; b++)
+            {
+                if ((crc & 0x8000) != 0)
+                    crc = (ushort)((crc << 1) ^ 0x1021);
+                else
+                    crc = (ushort)(crc << 1);
+            }
+        }
+        return crc;
+    }
+}
+
+/// <summary>原始 6 轴帧解析结果（0xAADD，20 字节）。</summary>
+public readonly record struct Raw6AxisFrame(
+    int Seq,
+    short Ax, short Ay, short Az,
+    short Gx, short Gy, short Gz);
+
+/// <summary>四元数+加速度帧解析结果（0xAA55，30 字节）。</summary>
+public readonly record struct QuatAccelFrame(
+    int Seq,
+    float Q0, float Q1, float Q2, float Q3,
+    short Ax, short Ay, short Az);
+
+public static class FrameParser
+{
+    /// <summary>从帧头判断帧类型。返回 None 表示不是已知帧头。</summary>
+    public static FrameType DetectType(byte b0, byte b1)
+    {
+        ushort header = (ushort)((b0 << 8) | b1);
+        return header switch
+        {
+            ProtocolConstants.FrameRaw6Axis  => FrameType.Raw6Axis,
+            ProtocolConstants.FrameQuatAccel => FrameType.QuatAccel,
+            _ => FrameType.None,
+        };
+    }
+
+    /// <summary>解析 20 字节原始 6 轴帧。失败返回 null。</summary>
+    public static Raw6AxisFrame? ParseRaw6Axis(byte[] frame)
+    {
+        if (frame.Length < ProtocolConstants.RawFrameSize) return null;
+        if (DetectType(frame[0], frame[1]) != FrameType.Raw6Axis) return null;
+        if (frame[2] != ProtocolConstants.RawPayloadLen) return null;
+        if (!VerifyCrc(frame, ProtocolConstants.RawPayloadLen)) return null;
+
+        int seq = frame[3] | ((frame[4] & 0x7F) << 8);
+
+        short ax = ReadInt16Le(frame, 6);
+        short ay = ReadInt16Le(frame, 8);
+        short az = ReadInt16Le(frame, 10);
+        short gx = ReadInt16Le(frame, 12);
+        short gy = ReadInt16Le(frame, 14);
+        short gz = ReadInt16Le(frame, 16);
+
+        return new Raw6AxisFrame(seq, ax, ay, az, gx, gy, gz);
+    }
+
+    /// <summary>解析 30 字节四元数+加速度帧。失败返回 null。</summary>
+    public static QuatAccelFrame? ParseQuatAccel(byte[] frame)
+    {
+        if (frame.Length < ProtocolConstants.QuatFrameSize) return null;
+        if (DetectType(frame[0], frame[1]) != FrameType.QuatAccel) return null;
+        if (frame[2] != ProtocolConstants.QuatPayloadLen) return null;
+        if (!VerifyCrc(frame, 28)) return null;
+
+        int seq = frame[3] | ((frame[4] & 0x7F) << 8);
+
+        float q0 = ReadFloatLe(frame, 6);
+        float q1 = ReadFloatLe(frame, 10);
+        float q2 = ReadFloatLe(frame, 14);
+        float q3 = ReadFloatLe(frame, 18);
+        short ax = ReadInt16Le(frame, 22);
+        short ay = ReadInt16Le(frame, 24);
+        short az = ReadInt16Le(frame, 26);
+
+        return new QuatAccelFrame(seq, q0, q1, q2, q3, ax, ay, az);
+    }
+
+    /// <summary>四元数 → 欧拉角（度）。与 Python 版 quaternion_to_euler / Madgwick.get_euler 一致。</summary>
+    public static (double Roll, double Pitch, double Yaw) QuaternionToEuler(
+        double q0, double q1, double q2, double q3)
+    {
+        double roll = Math.Atan2(2.0 * (q0 * q1 + q2 * q3), 1.0 - 2.0 * (q1 * q1 + q2 * q2)) * ProtocolConstants.RadToDeg;
+        double pitch = Math.Asin(2.0 * (q0 * q2 - q3 * q1)) * ProtocolConstants.RadToDeg;
+        double yaw = Math.Atan2(2.0 * (q0 * q3 + q1 * q2), 1.0 - 2.0 * (q2 * q2 + q3 * q3)) * ProtocolConstants.RadToDeg;
+        return (roll, pitch, yaw);
+    }
+
+    public static double AccelToMg(short raw) => raw * ProtocolConstants.AccelToMg;
+    public static double GyroToDps(short raw) => raw / ProtocolConstants.GyroLsbPerDps;
+
+    private static bool VerifyCrc(byte[] frame, int crcLen)
+    {
+        ushort calc = Crc16.Compute(frame, 0, crcLen);
+        ushort stored = (ushort)(frame[crcLen] | (frame[crcLen + 1] << 8));
+        return calc == stored;
+    }
+
+    private static short ReadInt16Le(byte[] b, int i) => (short)(b[i] | (b[i + 1] << 8));
+
+    private static float ReadFloatLe(byte[] b, int i) => BitConverter.ToSingle(b, i);
+}
+
+public enum FrameType
+{
+    None,
+    Raw6Axis,
+    QuatAccel,
+}

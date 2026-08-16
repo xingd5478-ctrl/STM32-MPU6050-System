@@ -1,0 +1,163 @@
+<Window x:Class="Mpu6050Host.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:ScottPlot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
+        mc:Ignorable="d"
+        Title="MPU6050 数据采集系统 - C# 版"
+        Height="720" Width="1200"
+        FontFamily="Microsoft YaHei UI, Microsoft YaHei, SimHei" FontSize="12">
+    <DockPanel>
+        <Menu DockPanel.Dock="Top">
+            <MenuItem Header="分析(_A)">
+                <MenuItem Header="数据导出(_E)..." Click="Export_Click" InputGestureText="Ctrl+E"/>
+                <MenuItem Header="数据回放(_P)..." Click="Playback_Click" InputGestureText="Ctrl+P"/>
+                <Separator/>
+                <MenuItem Header="时频图(_S)..." Click="Spectrogram_Click" InputGestureText="Ctrl+Shift+S"/>
+                <MenuItem Header="模态分析(_M)..." Click="Modal_Click" InputGestureText="Ctrl+M"/>
+                <MenuItem Header="阻尼估计(_D)..." Click="Damping_Click"/>
+                <Separator/>
+                <MenuItem Header="Allan 方差(_V)..." Click="Allan_Click" InputGestureText="Ctrl+Shift+V"/>
+                <MenuItem Header="滤波对比(_C)..." Click="FilterCompare_Click"/>
+            </MenuItem>
+        </Menu>
+        <StatusBar DockPanel.Dock="Bottom">
+            <TextBlock x:Name="StatusBarText" Text="{Binding StatusBarText}"/>
+        </StatusBar>
+        <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="260"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 左侧面板 -->
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="8" VerticalAlignment="Top">
+
+                <!-- 串口配置 -->
+                <GroupBox Header="串口配置" Padding="6" Margin="0,0,0,6">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="PortCombo" Grid.Column="0" Margin="0,0,4,0"
+                                      ItemsSource="{Binding Ports}" SelectedItem="{Binding SelectedPort}"/>
+                            <Button Grid.Column="1" Content="刷新" Command="{Binding RefreshPortsCommand}" Padding="10,2"/>
+                        </Grid>
+                        <TextBlock Text="波特率:" Margin="0,8,0,2"/>
+                        <ComboBox x:Name="BaudCombo" ItemsSource="{Binding BaudItems}" SelectedItem="{Binding SelectedBaud}"/>
+                        <Button x:Name="ConnectBtn" Content="{Binding ConnectButtonText}" Height="32" Margin="0,8,0,0"
+                                Command="{Binding ConnectCommand}"/>
+                        <TextBlock Text="CLI 命令:" Margin="0,8,0,2"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="CliInput" Grid.Column="0" Margin="0,0,4,0" IsEnabled="{Binding IsConnected}"
+                                     Text="{Binding CliCommandText, UpdateSourceTrigger=PropertyChanged}"
+                                     KeyDown="CliInput_KeyDown" ToolTip="发送 MCU 命令，如 dlpf 2"/>
+                            <Button x:Name="CliSendBtn" Grid.Column="1" Content="发送" IsEnabled="{Binding IsConnected}"
+                                    Command="{Binding SendCliCommand}" Padding="10,2"/>
+                        </Grid>
+                        <TextBlock x:Name="CliStatus" Text="{Binding CliStatusText}" Margin="0,4,0,0"
+                                   FontFamily="Consolas" FontSize="11" Foreground="Gray" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- 滤波配置 -->
+                <GroupBox Header="滤波配置" Padding="6" Margin="0,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="类型:"/>
+                        <ComboBox x:Name="FilterCombo" ItemsSource="{Binding FilterNames}"
+                                  SelectionChanged="FilterCombo_SelectionChanged"/>
+                        <TextBlock x:Name="ParamLabel" Text="{Binding ParamLabelText}" Margin="0,8,0,2"/>
+                        <TextBox x:Name="ParamBox" Text="10" TextAlignment="Right"
+                                 KeyDown="ParamBox_KeyDown" LostFocus="ParamBox_LostFocus"/>
+                        <Button Content="重置滤波器" Margin="0,8,0,0" Padding="0,4"
+                                Command="{Binding ResetFilterCommand}"/>
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- 数据记录 -->
+                <GroupBox Header="数据记录" Padding="6" Margin="0,0,0,6">
+                    <StackPanel>
+                        <Button x:Name="RecBtn" Content="{Binding RecordButtonText}" IsEnabled="{Binding IsConnected}"
+                                Height="32" Command="{Binding ToggleRecordingCommand}"/>
+                        <TextBlock x:Name="RecLabel" Text="{Binding RecordLabelText}" Margin="0,4,0,0"/>
+                        <CheckBox x:Name="RecTimerCheck" Content="定时停止" Margin="0,6,0,2"
+                                  IsChecked="{Binding RecTimerEnabled}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="RecHoursBox" Grid.Column="1" Text="{Binding RecHours}" TextAlignment="Right"
+                                     IsEnabled="{Binding RecTimerEnabled}" Margin="0,0,6,0"/>
+                            <TextBlock Grid.Column="2" Text="分" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox x:Name="RecMinsBox" Grid.Column="3" Text="{Binding RecMinutes}" TextAlignment="Right"
+                                     IsEnabled="{Binding RecTimerEnabled}"/>
+                            <TextBlock Grid.Column="0" Text="时" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        </Grid>
+                        <TextBlock x:Name="RecCountdown" Text="{Binding RecordCountdownText}" Margin="0,4,0,0"
+                                   FontFamily="Consolas" FontSize="13" Foreground="#FF8800" FontWeight="Bold"
+                                   HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- 状态信息 -->
+                <GroupBox Header="状态信息" Padding="6">
+                    <StackPanel TextElement.FontFamily="Consolas" TextElement.FontSize="12">
+                        <TextBlock Text="{Binding StatusFrameText}"/>
+                        <TextBlock Text="{Binding StatusFpsText}"/>
+                        <TextBlock Text="{Binding StatusDroppedText}"/>
+                        <TextBlock Text="{Binding StatusErrorText}"/>
+                        <TextBlock Text="{Binding StatusSeqText}"/>
+                        <TextBlock Text="{Binding StatusFilterText}"/>
+                    </StackPanel>
+                </GroupBox>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- 右侧 Tab -->
+        <TabControl Grid.Column="1" Margin="4">
+            <TabItem Header="波形">
+                <Grid Margin="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <ScottPlot:WpfPlot x:Name="AccelPlot" Grid.Row="0"/>
+                    <ScottPlot:WpfPlot x:Name="AnglePlot" Grid.Row="1"/>
+                    <ScottPlot:WpfPlot x:Name="GyroPlot" Grid.Row="2"/>
+                </Grid>
+            </TabItem>
+            <TabItem Header="频谱">
+                <Grid Margin="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,4">
+                        <TextBlock Text="分析通道:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="FftChCombo" Width="140" ItemsSource="{Binding ChannelNames}"
+                                  SelectionChanged="FftChCombo_SelectionChanged"/>
+                    </StackPanel>
+                    <TextBlock x:Name="SpecInfo" Grid.Row="1" Text="" Margin="0,0,0,4"/>
+                    <ScottPlot:WpfPlot x:Name="SpecPlot" Grid.Row="2"/>
+                </Grid>
+            </TabItem>
+            <TabItem Header="3D姿态">
+                <Viewport3D x:Name="AttitudeViewport" ClipToBounds="True"/>
+            </TabItem>
+        </TabControl>
+        </Grid>
+    </DockPanel>
+</Window>

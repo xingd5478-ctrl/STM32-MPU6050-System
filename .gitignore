@@ -40,6 +40,11 @@ Thumbs.db
 # Build directories
 build/
 
+# C# / .NET
+bin/
+obj/
+.vs/
+
 # Archives (don't commit zip)
 *.zip
 

@@ -1,0 +1,20 @@
+name: .NET
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Test (fast, skip benchmark that needs 71MB data)
+        run: dotnet test "上位机/csharp/Mpu6050Host.Tests/Mpu6050Host.Tests.csproj" -c Release --filter "Category!=Slow"
