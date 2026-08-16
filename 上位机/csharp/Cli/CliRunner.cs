@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Mpu6050Host.Core;
 using Mpu6050Host.Core.Analysis;
+using Mpu6050Host.Core.Reporting;
 
 namespace Mpu6050Host.Cli;
 
@@ -28,6 +30,8 @@ public static class CliRunner
                 "--filter-compare" => RunFilterCompare(args[1..]),
                 "--benchmark" => RunBenchmark(args[1..]),
                 "--cross-validate" => RunCrossValidate(args[1..]),
+                "--report" => RunReport(args[1..]),
+                "--list" => RunList(args[1..]),
                 "--help" or "-h" => PrintHelp(),
                 _ => Unknown(cmd),
             };
@@ -218,6 +222,54 @@ public static class CliRunner
         return 0;
     }
 
+    // ── 报告生成 ──
+    private static int RunReport(string[] args)
+    {
+        var files = Positionals(args);
+        if (files.Length == 0) throw new ArgumentException("缺少 CSV 路径（可传多个）");
+        string channel = GetArg(args, "--channel") ?? "gz_dps";
+        double fs = GetArg(args, "--fs") is { } f && double.TryParse(f, out var fsVal) ? fsVal : 100.0;
+        string output = GetArg(args, "--output") ?? "report.md";
+
+        var sb = new StringBuilder();
+        sb.AppendLine(ReportGenerator.BuildHeader(channel, fs, DateTime.Now));
+
+        var devices = new List<(string File, double Arw)>();
+        foreach (var file in files)
+        {
+            var data = CsvReader.LoadColumn(file, channel);
+            var allan = AllanVariance.Analyze(data, fs);
+            var filters = FilterComparison.Run(data, fs);
+            sb.AppendLine(ReportGenerator.BuildDeviceSection(file, allan, filters));
+            devices.Add((file, allan.AngleRandomWalk));
+        }
+
+        if (files.Length > 1)
+            sb.AppendLine(ReportGenerator.BuildCrossDevice(channel, devices.ToArray()));
+
+        File.WriteAllText(output, sb.ToString());
+        Console.WriteLine($"报告已生成: {output}");
+        return 0;
+    }
+
+    // ── 数据管理（记录文件索引） ──
+    private static int RunList(string[] args)
+    {
+        string dir = Positional(args) ?? "recordings";
+        if (!Directory.Exists(dir))
+        {
+            Console.Error.WriteLine($"目录不存在: {dir}");
+            return 1;
+        }
+
+        var entries = RecordingIndex.ScanDirectory(dir);
+        Console.WriteLine($"{"文件",-40} {"大小",-10} {"行数",-10}");
+        foreach (var e in entries)
+            Console.WriteLine($"{Path.GetFileName(e.File),-40} {e.Bytes / 1024.0,8:F1}KB {e.Rows,8}");
+        Console.WriteLine($"共 {entries.Count} 个文件");
+        return 0;
+    }
+
     // ── 帮助 ──
     private static int PrintHelp()
     {
@@ -230,6 +282,8 @@ public static class CliRunner
         Console.WriteLine("  --filter-compare <csv> 批量滤波对比 (RMSE/SNR)");
         Console.WriteLine("  --cross-validate <csv...> 跨传感器 Allan 一致性验证");
         Console.WriteLine("  --benchmark <csv>   Allan/FDD 性能计时");
+        Console.WriteLine("  --report <csv...>   生成 Markdown 分析报告（多文件含跨设备对比）");
+        Console.WriteLine("  --list [目录]       列出记录文件元数据（默认 recordings/）");
         Console.WriteLine();
         Console.WriteLine("通用选项:");
         Console.WriteLine("  --channel <名>  单通道列名 (allan / filter-compare)");
