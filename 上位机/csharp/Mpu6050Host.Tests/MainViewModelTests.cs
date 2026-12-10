@@ -41,4 +41,33 @@ public class MainViewModelTests
         Assert.Equal("帧率: 回放", vm.StatusFpsText);
         Assert.Equal("序列号: 42", vm.StatusSeqText);
     }
+
+    [Fact]
+    public void TickStatus_ResetsPlaybackFps_WhenNoNewFrames()
+    {
+        // 回放结束后不应一直显示“帧率: 回放”，1.5s 内没有新帧就归零
+        double now = 0;
+        var vm = new MainViewModel(clock: () => now);
+
+        vm.ProcessPlaybackFrame(42, new double[9]);
+        Assert.Equal("帧率: 回放", vm.StatusFpsText);
+
+        now = 1.0;
+        vm.TickStatus();
+        Assert.Equal("帧率: 回放", vm.StatusFpsText); // 仍在回放窗口内
+
+        now = 2.0;
+        vm.TickStatus();
+        Assert.Equal("帧率: 0 FPS", vm.StatusFpsText);
+    }
+
+    [Fact]
+    public void TickStatus_WithoutRecording_DoesNotThrow()
+    {
+        var vm = new MainViewModel(clock: () => 0);
+
+        vm.TickStatus();
+
+        Assert.Equal("帧率: 0 FPS", vm.StatusFpsText);
+    }
 }

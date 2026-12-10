@@ -15,6 +15,9 @@ public static class PlotStyle
         plot.Axes.Left.Label.Font = font;
         plot.Axes.Right.Label.Font = font;
         plot.Axes.Top.Label.Font = font;
-        plot.Legend.FontName = "Microsoft YaHei";
+        // 图例走的是"字体名"查找，且关掉自动挑字体后不再回退；
+        // 实测图例只认 "Microsoft YaHei UI"，用 "Microsoft YaHei" 会显示成方框。
+        plot.Legend.SetBestFontOnEachRender = false;
+        plot.Legend.FontName = "Microsoft YaHei UI";
     }
 }

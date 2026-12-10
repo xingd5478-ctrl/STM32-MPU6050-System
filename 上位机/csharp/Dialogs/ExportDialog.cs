@@ -1,10 +1,9 @@
-using System.Globalization;
-using System.IO;
-using System.Text;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using Mpu6050Host.Core;
+using Mpu6050Host.Core.Storage;
 
 namespace Mpu6050Host.Dialogs;
 
@@ -19,13 +18,15 @@ public sealed class ExportDialog : Window
         _buffer = buffer;
         _bufferRaw = bufferRaw;
         Title = "数据导出";
-        Width = 420; Height = 200;
+        Width = 480; Height = 270;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var sp = new StackPanel { Margin = new Thickness(16) };
         sp.Children.Add(new TextBlock
         {
-            Text = "导出当前缓冲区数据为 CSV 文件。\n原始数据与滤波后数据各 9 通道。",
+            Text = "导出当前缓冲区数据为 CSV 文件。\n原始数据与滤波后数据各 9 通道。\n\n" +
+                   $"默认保存到: {DataPaths.ExportsDirectory}\n" +
+                   "若所选位置没有写入权限，会自动改存到上面的目录。",
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 12),
         });
@@ -49,43 +50,45 @@ public sealed class ExportDialog : Window
             return;
         }
 
+        // 初始目录用确定可写的“文档\MPU6050\exports”，不再沿用上次的位置
+        // （上次可能在桌面/程序目录，正是 Windows 提示“没有权限在此位置中保存文件”的常见来源）
+        string exportDir = DataPaths.ExportsDirectory;
+
         var dlg = new SaveFileDialog
         {
+            Title = "导出 CSV 数据",
             Filter = "CSV 文件 (*.csv)|*.csv",
+            DefaultExt = ".csv",
+            AddExtension = true,
+            OverwritePrompt = true,
+            ValidateNames = true,
+            RestoreDirectory = true, // 不改变进程当前目录
+            InitialDirectory = exportDir,
             FileName = $"export_data_{DateTime.Now:yyyyMMdd_HHmmss}.csv",
         };
         if (dlg.ShowDialog() != true) return;
 
         try
         {
-            var (t, filt) = _buffer.GetAll();
-            var (_, raw) = _bufferRaw.GetAll();
+            var result = CsvExport.Save(_buffer, _bufferRaw, dlg.FileName, exportDir);
 
-            var sb = new StringBuilder();
-            sb.AppendLine(
-                "time,frame,ax_mg,ay_mg,az_mg,pitch_deg,roll_deg,yaw_deg,gx_dps,gy_dps,gz_dps," +
-                "ax_filt,ay_filt,az_filt,pitch_filt,roll_filt,yaw_filt,gx_filt,gy_filt,gz_filt");
-
-            int n = t.Length;
-            for (int i = 0; i < n; i++)
+            if (result.Relocated)
             {
-                sb.Append(t[i].ToString("F3", CultureInfo.InvariantCulture)).Append(',');
-                sb.Append(i);
-                for (int ch = 0; ch < 9; ch++)
-                    sb.Append(',').Append(raw[ch][i].ToString("F2", CultureInfo.InvariantCulture));
-                for (int ch = 0; ch < 9; ch++)
-                    sb.Append(',').Append(filt[ch][i].ToString("F2", CultureInfo.InvariantCulture));
-                sb.AppendLine();
+                MessageBox.Show(
+                    $"所选位置无法写入（权限不足或被安全软件拦截），数据已改存到:\n{result.Path}\n\n共 {result.Rows} 点。",
+                    "已改存到可写目录", MessageBoxButton.OK, MessageBoxImage.Information);
             }
-
-            File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true));
-            MessageBox.Show($"已导出 {n} 点\n{dlg.FileName}", "导出完成",
-                MessageBoxButton.OK, MessageBoxImage.Information);
+            else
+            {
+                MessageBox.Show($"已导出 {result.Rows} 点\n{result.Path}", "导出完成",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
             Close();
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"导出失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"导出失败: {ex.Message}\n\n可尝试保存到“文档”文件夹。", "错误",
+                MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 }

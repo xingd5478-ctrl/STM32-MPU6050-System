@@ -25,7 +25,7 @@ plt.rcParams['axes.unicode_minus'] = False
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from config import CHANNELS_ALL, SAMPLE_RATE
 from analysis.spectral import compute_fft, peak_detection, compute_spectrogram, compute_welch_psd
-from analysis.allan_variance import run_allan_analysis
+from analysis.allan_variance import run_allan_analysis, detect_bad_frames
 from analysis.filter_comparison import run_filter_comparison, plot_comparison_results, print_results_table
 from analysis.data_exporter import export_data
 from analysis.modal.fdd import FDD
@@ -519,17 +519,34 @@ class ModalAnalysisDialog(QDialog):
 class AllanDialog(QDialog):
     """Allan 方差分析对话框 (支持实时缓冲区和 CSV 文件两种数据源)"""
 
-    # CSV 文件通道列名 → 索引映射
+    # CSV 文件通道列名 → 索引映射 (旧 17 列记录文件的回退方案)
     CSV_CHANNEL_MAP = {
         'AX': 2, 'AY': 3, 'AZ': 4,
         'Pitch': 5, 'Roll': 6, 'Yaw': 7,
         'GX': 14, 'GY': 15, 'GZ': 16,
     }
 
+    # 通道 → 候选列名 (按优先级); 优先按表头名解析, 兼容实验导出与记录文件两种格式
+    CHANNEL_SOURCES = {
+        'AX': ('ax_mg', 'ax_g', 'ax_raw'),
+        'AY': ('ay_mg', 'ay_g', 'ay_raw'),
+        'AZ': ('az_mg', 'az_g', 'az_raw'),
+        'Pitch': ('pitch_deg', 'pitch_filt'),
+        'Roll': ('roll_deg', 'roll_filt'),
+        'Yaw': ('yaw_deg', 'yaw_filt'),
+        'GX': ('gx_dps', 'gx_filt', 'gx_raw'),
+        'GY': ('gy_dps', 'gy_filt', 'gy_raw'),
+        'GZ': ('gz_dps', 'gz_filt', 'gz_raw'),
+    }
+    GYRO_SOURCES = ('gx_dps', 'gy_dps', 'gz_dps')
+
     def __init__(self, parent=None, buffer=None):
         super().__init__(parent)
         self.buffer = buffer
         self.csv_data = None  # CSV 加载数据
+        self.csv_header = []
+        self.csv_good_mask = None  # 坏帧剔除掩码 (None 表示未剔除)
+        self.csv_dropped = 0
         self.csv_fs = SAMPLE_RATE
         self.setWindowTitle("Allan 方差分析")
         self.resize(900, 600)
@@ -608,17 +625,23 @@ class AllanDialog(QDialog):
                 return
 
             self.csv_data = np.array(rows)
+            self.csv_header = [h.strip() for h in header]
             self.csv_fs = self.csv_fs_spin.value()
-            self.source_label.setText(f"数据源: {path} ({len(rows)} 点 @ {self.csv_fs} Hz)")
+            self._build_good_mask()
+
+            drop_txt = f"，已剔除 {self.csv_dropped} 坏帧" if self.csv_dropped else ""
+            self.source_label.setText(
+                f"数据源: {path} ({self.csv_data.shape[0]} 点 @ {self.csv_fs} Hz{drop_txt})")
             self.csv_fs_spin.setEnabled(True)
 
             QMessageBox.information(self, "加载完成",
-                f"成功加载 {len(rows)} 帧\n列数: {n_cols}\n时间范围: "
+                f"成功加载 {len(rows)} 帧 (剔除坏帧 {self.csv_dropped} 个)\n"
+                f"列数: {n_cols}\n时间范围: "
                 f"{rows[0][0]:.1f}s ~ {rows[-1][0]:.1f}s")
 
-            # 自动切换到对应通道 (根据列数判断是否有陀螺数据)
-            if n_cols >= 17:
-                self.ch_combo.setCurrentText('GZ')  # 默认选 GZ
+            # 自动切换到陀螺通道 (GZ 优先, 否则退到 Yaw)
+            if self._resolve_column('GZ', n_cols) is not None:
+                self.ch_combo.setCurrentText('GZ')
             else:
                 self.ch_combo.setCurrentText('Yaw')
 
@@ -627,30 +650,57 @@ class AllanDialog(QDialog):
             import traceback
             traceback.print_exc()
 
-    def _get_csv_channel_data(self, ch_name):
-        """从 CSV 数据中提取指定通道的数据
+    def _build_good_mask(self):
+        """按 crc_ok + 陀螺静态尖峰构建保留掩码
 
-        支持 15 列 (旧格式: 无陀螺) 和 17 列 (新格式: 含陀螺) CSV.
+        仅当 CSV 含 crc_ok 列 (实验导出的静态标定文件) 时启用;
+        普通记录文件无 crc_ok, 不剔除 (动态数据中 >5 °/s 属正常机动).
         """
-        if self.csv_data is None or len(self.csv_data) == 0:
-            return None
+        self.csv_good_mask = None
+        self.csv_dropped = 0
+        if 'crc_ok' not in self.csv_header:
+            return
 
-        n_cols = self.csv_data.shape[1]
+        n = self.csv_data.shape[0]
+        crc = self.csv_data[:, self.csv_header.index('crc_ok')]
+        gyro_cols = [self.csv_header.index(c) for c in self.GYRO_SOURCES
+                     if c in self.csv_header]
+        gyro = self.csv_data[:, gyro_cols] if gyro_cols else None
+        good = detect_bad_frames(crc=crc, gyro=gyro)
+        self.csv_good_mask = good
+        self.csv_dropped = int(n - good.sum())
+
+    def _resolve_column(self, ch_name, n_cols):
+        """解析通道对应的列索引: 优先按表头名, 回退到固定索引映射"""
+        for name in self.CHANNEL_SOURCES.get(ch_name, ()):
+            if name in self.csv_header:
+                return self.csv_header.index(name)
 
         if n_cols >= 17:
             col = self.CSV_CHANNEL_MAP.get(ch_name)
         else:
-            # 旧格式 15 列: 索引 2-7 为原始, 8-13 为滤波
-            old_map = {'AX': 2, 'AY': 3, 'AZ': 4,
-                       'Pitch': 5, 'Roll': 6, 'Yaw': 7}
-            col = old_map.get(ch_name)
+            col = {'AX': 2, 'AY': 3, 'AZ': 4,
+                   'Pitch': 5, 'Roll': 6, 'Yaw': 7}.get(ch_name)
+        if col is not None and col < n_cols:
+            return col
+        return None
 
-        if col is None or col >= n_cols:
+    def _get_csv_channel_data(self, ch_name):
+        """从 CSV 数据中提取指定通道的数据 (已剔除坏帧)"""
+        if self.csv_data is None or len(self.csv_data) == 0:
+            return None
+
+        n_cols = self.csv_data.shape[1]
+        col = self._resolve_column(ch_name, n_cols)
+        if col is None:
             QMessageBox.warning(self, "警告",
                 f"CSV 文件无通道 '{ch_name}' (共 {n_cols} 列)")
             return None
 
-        return self.csv_data[:, col]
+        data = self.csv_data[:, col]
+        if self.csv_good_mask is not None:
+            data = data[self.csv_good_mask]
+        return data
 
     def _analyze(self):
         ch_name = self.ch_combo.currentText()

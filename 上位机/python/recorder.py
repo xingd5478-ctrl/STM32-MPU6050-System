@@ -27,11 +27,13 @@ class DataRecorder:
             self.file = open(self.filepath, 'w', newline='')
             self.writer = csv.writer(self.file)
             self.writer.writerow([
-                'time', 'frame', 'ax_mg', 'ay_mg', 'az_mg',
+                'time', 'frame',
+                'ax_mg', 'ay_mg', 'az_mg',
                 'pitch_deg', 'roll_deg', 'yaw_deg',
+                'gx_dps', 'gy_dps', 'gz_dps',
                 'ax_filt', 'ay_filt', 'az_filt',
                 'pitch_filt', 'roll_filt', 'yaw_filt',
-                'gx_dps', 'gy_dps', 'gz_dps',
+                'gx_filt', 'gy_filt', 'gz_filt',
             ])
             self.is_recording = True
             self.point_count = 0

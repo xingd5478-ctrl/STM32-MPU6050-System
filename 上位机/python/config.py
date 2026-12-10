@@ -18,6 +18,12 @@ FRAME_RAW_SIZE = 20             # header 6 + accel 6 + gyro 6 + crc 2 = 20
 FRAME_RAW_PAYLOAD_LEN = 18      # bytes before CRC (header 6+accel 6+gyro 6 = 18)
 FRAME_RAW_DATA_START = 6        # accel starts at byte 6
 
+# 0xBADD 遥测帧 —— 固件 Task_Comm 当前实际发送的帧（40B，CRC 覆盖 0..37）
+# 布局见 下位机/stm32mpu6050/Core/Src/tasks/app_tasks.c 第 334~354 行注释
+FRAME_BADD_TELEMETRY = 0xBADD
+BADD_FRAME_SIZE = 40
+BADD_CRC_LEN = 38               # CRC16 覆盖前 38 字节
+
 # ====== 数据转换 ======
 ACCEL_SCALE = 16384.0  # ±2g 量程对应的 LSB/g
 ACCEL_TO_MG = 1000.0 / ACCEL_SCALE  # raw → mg

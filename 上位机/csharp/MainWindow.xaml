@@ -20,6 +20,8 @@
                 <Separator/>
                 <MenuItem Header="Allan 方差(_V)..." Click="Allan_Click" InputGestureText="Ctrl+Shift+V"/>
                 <MenuItem Header="滤波对比(_C)..." Click="FilterCompare_Click"/>
+                <Separator/>
+                <MenuItem Header="智能诊断..." Click="Diagnose_Click" InputGestureText="Ctrl+D"/>
             </MenuItem>
         </Menu>
         <StatusBar DockPanel.Dock="Bottom">
@@ -125,7 +127,7 @@
         </ScrollViewer>
 
         <!-- 右侧 Tab -->
-        <TabControl Grid.Column="1" Margin="4">
+        <TabControl x:Name="MainTabs" Grid.Column="1" Margin="4">
             <TabItem Header="波形">
                 <Grid Margin="4">
                     <Grid.RowDefinitions>

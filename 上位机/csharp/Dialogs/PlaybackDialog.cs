@@ -21,6 +21,7 @@ public sealed class PlaybackDialog : Window
     private CancellationTokenSource? _cts;
     private string? _filepath;
     private double _speed = 1.0;
+    private double _playStartTime;
     private bool _paused;
     private int _currentIndex;
 
@@ -72,12 +73,22 @@ public sealed class PlaybackDialog : Window
         Closing += (_, _) => _cts?.Cancel();
     }
 
+    /// <summary>设置界面状态用于出图（模拟已载入文件并正在回放）。</summary>
+    public void SetShotState(string fileName, string status, bool playing)
+    {
+        _pathLabel.Text = fileName;
+        _playBtn.IsEnabled = true;
+        _playBtn.Content = playing ? "⏸ 暂停" : "▶ 播放";
+        _status.Text = status;
+    }
+
     private void Browse()
     {
         var dlg = new OpenFileDialog { Filter = "CSV 文件 (*.csv)|*.csv" };
         if (dlg.ShowDialog() != true) return;
         _filepath = dlg.FileName;
         _pathLabel.Text = Path.GetFileName(_filepath);
+        _currentIndex = 0; // 换文件后从新文件头部开始，而非续播旧进度
         _playBtn.IsEnabled = true;
     }
 
@@ -122,6 +133,16 @@ public sealed class PlaybackDialog : Window
                 return;
             }
 
+            if (_currentIndex == 0)
+            {
+                // 从头回放：先清掉缓冲区里残留的实时/上次数据，并以本文件首帧时间为零点。
+                // 否则回放的绝对时间戳(如 21.8s)会排在缓冲区中实时数据的(如 79.6s)之前，
+                // 波形时间窗口 xMin=max(t0, xMax-10) 会倒挂，画出来只有一条直线。
+                _buffer.Clear();
+                _bufferRaw.Clear();
+                _playStartTime = rows[0].Time;
+            }
+
             for (int i = _currentIndex; i < rows.Count && !token.IsCancellationRequested; i++)
             {
                 // 暂停时自旋等待，保留画面与进度
@@ -142,7 +163,7 @@ public sealed class PlaybackDialog : Window
                 }
                 if (token.IsCancellationRequested) break;
 
-                double t = row.Time;
+                double t = row.Time - _playStartTime;
                 var raw9 = new double[]
                 {
                     row.Ax, row.Ay, row.Az, row.Pitch, row.Roll, row.Yaw,

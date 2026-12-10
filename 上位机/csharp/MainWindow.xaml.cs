@@ -91,6 +91,51 @@ public partial class MainWindow : Window
         }
     }
 
+    // ── 脚本化出图入口（供 CLI 离屏渲染调用） ──
+
+    /// <summary>装载回放数据，填充波形/频谱/姿态，用于出图。</summary>
+    public void LoadReplayForShot(double[][] series)
+    {
+        for (int i = 0; i < series.Length; i++)
+            _vm.FeedFrameForShot(series[i], i / SampleRate);
+        if (FftChCombo.Items.Count > 8) FftChCombo.SelectedIndex = 8; // GZ 频谱
+    }
+
+    /// <summary>刷新波形/频谱/姿态（需在处理消息的线程上调用，否则图表空白）。</summary>
+    public void RefreshForShot()
+    {
+        UpdatePlots();
+        UpdateSpectrum();
+        UpdateAttitude();
+    }
+
+    // ── 脚本化序列出图（供 CLI 渲染演示动画） ──
+
+    /// <summary>增量投喂一帧原始数据（不重算频谱），用于逐帧动画。</summary>
+    public void FeedOneForShot(double[] raw9) => _vm.FeedFrameForShot(raw9, _vm.Buffer.TotalCount / SampleRate);
+
+    /// <summary>选择右侧 Tab：0=波形 1=频谱 2=3D姿态。</summary>
+    public void SelectTabForShot(int index) => MainTabs.SelectedIndex = index;
+
+    /// <summary>仅刷新波形（序列动画逐帧调用，避免每帧重算 FFT/姿态）。</summary>
+    public void RefreshWaveForShot() => UpdatePlots();
+
+    /// <summary>仅刷新频谱。</summary>
+    public void RefreshSpectrumForShot() => UpdateSpectrum();
+
+    /// <summary>仅刷新 3D 姿态。</summary>
+    public void RefreshAttitudeForShot() => UpdateAttitude();
+
+    /// <summary>出图专用：把 3D 相机后移，避免立方体被裁切。</summary>
+    public void SetShotCameraForShot()
+    {
+        if (AttitudeViewport.Camera is PerspectiveCamera pc)
+        {
+            pc.Position = new Point3D(0, 0, 7.0);
+            pc.LookDirection = new Vector3D(0, 0, -1);
+        }
+    }
+
     private void OnErrorMessage(string msg)
     {
         MessageBox.Show(msg, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -153,7 +198,7 @@ public partial class MainWindow : Window
         _attitudeTimer.Start();
 
         _recTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _recTimer.Tick += (_, _) => _vm.CheckRecordingTimer();
+        _recTimer.Tick += (_, _) => _vm.TickStatus();
         _recTimer.Start();
     }
 
@@ -212,10 +257,15 @@ public partial class MainWindow : Window
         => new ModalAnalysisDialog(_vm.Buffer) { Owner = this }.ShowDialog();
 
     private void Allan_Click(object sender, RoutedEventArgs e)
-        => new AllanDialog(_vm.Buffer) { Owner = this }.ShowDialog();
+        // Allan 方差刻画的是传感器自身噪声，必须用未滤波的原始数据
+        => new AllanDialog(_vm.BufferRaw) { Owner = this }.ShowDialog();
 
     private void FilterCompare_Click(object sender, RoutedEventArgs e)
         => new FilterCompareDialog(_vm.Buffer) { Owner = this }.ShowDialog();
+
+    private void Diagnose_Click(object sender, RoutedEventArgs e)
+        // 诊断针对传感器原始噪声，与 Allan 一致使用未滤波缓冲
+        => new DiagnosticsDialog(_vm.BufferRaw) { Owner = this }.ShowDialog();
 
     // ═══════════════════════════════════════════════
     //  波形 / 频谱 / 姿态更新（读取 ViewModel 数据）
@@ -235,6 +285,13 @@ public partial class MainWindow : Window
 
         double xMax = t[^1];
         double xMin = Math.Max(t[0], xMax - 10.0);
+        if (xMin >= xMax)
+        {
+            // 时间戳非单调（回放数据与实时数据交错）会让 10s 窗口倒挂，退化为全窗避免画成一条直线
+            xMin = t.Min();
+            xMax = t.Max();
+            if (xMin >= xMax) return;
+        }
         foreach (var plot in new[] { AccelPlot, AnglePlot, GyroPlot })
         {
             plot.Plot.Axes.AutoScale();

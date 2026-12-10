@@ -5,33 +5,10 @@ import numpy as np
 import serial
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from config import FRAME_SIZE, FRAME_RAW_SIZE, ACK_BYTE
-from protocol import parse_frame, parse_raw_frame, quaternion_to_euler, accel_to_mg, gyro_to_dps
+from config import FRAME_SIZE, FRAME_RAW_SIZE, BADD_FRAME_SIZE, ACK_BYTE
+from protocol import (parse_frame, parse_raw_frame, parse_badd_frame,
+                      quaternion_to_euler, accel_to_mg, gyro_to_dps)
 from fusion import FusionPipeline
-
-
-def _try_set_low_latency(port_name: str):
-    """尝试将 Windows USB 串口延迟定时器设为 1ms (CH340/CP210x 等)
-
-    默认 16ms 延迟会导致数据成批到达, 降低有效采样率.
-    静默失败 (无 ctypes 或非 Windows 时忽略).
-    """
-    try:
-        import ctypes
-        from ctypes import wintypes
-        handle = ctypes.windll.kernel32.CreateFileW(
-            rf"\\.\{port_name}",
-            0x80000000 | 0x40000000,  # GENERIC_READ | GENERIC_WRITE
-            0, None, 3, 0, None,      # OPEN_EXISTING
-        )
-        if handle == wintypes.HANDLE(-1).value:
-            return
-        # COMMTIMEOUTS: ReadIntervalTimeout=1ms, others=0
-        buf = (ctypes.c_uint32 * 5)(1, 0, 0, 0, 0)
-        ctypes.windll.kernel32.SetCommTimeouts(handle, buf)
-        ctypes.windll.kernel32.CloseHandle(handle)
-    except Exception:
-        pass  # non-Windows or missing ctypes
 
 
 class SerialReaderThread(QThread):
@@ -62,6 +39,7 @@ class SerialReaderThread(QThread):
         self._frame_count = 0
         self._error_count = 0
         self._last_seq = -1
+        self._last_header = None
         self._dropped = 0
         self._recorder = None  # DataRecorder 引用 (由主线程设置)
         self._record_start_time = 0.0  # 记录起始时间
@@ -71,9 +49,6 @@ class SerialReaderThread(QThread):
     def run(self):
         self._running = True
         try:
-            # 尝试降低 USB 串口延迟 (Windows)
-            _try_set_low_latency(self.port)
-
             self._ser = serial.Serial(
                 port=self.port,
                 baudrate=self.baud,
@@ -114,12 +89,41 @@ class SerialReaderThread(QThread):
             pass
         self.disconnected.emit()
 
+    def _channels_from_fusion(self, accel_raw, gyro_raw):
+        """把一帧原始六轴喂进融合流水线，输出 9 通道列表与是否含陀螺。
+
+        返回 raw = [ax_mg, ay_mg, az_mg, pitch, roll, yaw, gx_dps, gy_dps, gz_dps]
+        """
+        fusion_result = self._fusion.process(
+            accel_raw, gyro_raw,
+            int(time.time() * 1000)  # PC 时间戳代替 MCU 时间戳
+        )
+
+        accel_mg = fusion_result.get('accel_mg', np.zeros(3))
+        if isinstance(accel_mg, np.ndarray):
+            ax_mg = [float(accel_mg[0]), float(accel_mg[1]), float(accel_mg[2])]
+        else:
+            ax_mg = [0.0, 0.0, 0.0]
+
+        pitch = float(fusion_result.get('pitch', 0.0))
+        roll = float(fusion_result.get('roll', 0.0))
+        yaw = float(fusion_result.get('yaw', 0.0))
+
+        gyro_dps = fusion_result.get('gyro_dps', np.zeros(3))
+        if isinstance(gyro_dps, np.ndarray):
+            g = [float(gyro_dps[0]), float(gyro_dps[1]), float(gyro_dps[2])]
+        else:
+            g = [0.0, 0.0, 0.0]
+
+        return ax_mg + [pitch, roll, yaw] + g
+
     def _process_buffer(self):
         """缓冲区帧同步与解析 — 每帧使用独立时间戳
 
-        支持两种帧类型:
+        支持三种帧类型:
         - 0xAA55 (FRAME_QUAT_ACCEL, 30B): 四元数+加速度 → 欧拉角
         - 0xAADD (FRAME_RAW_6AXIS,  20B): 原始6轴 → 角速度 (°/s)
+        - 0xBADD (FRAME_BADD_TELEMETRY, 40B): 固件当前实际发送的遥测帧
         """
         while len(self._buffer) >= 2:
             header = (self._buffer[0], self._buffer[1])
@@ -129,6 +133,8 @@ class SerialReaderThread(QThread):
                 frame_len = FRAME_SIZE
             elif header == (0xAA, 0xDD):
                 frame_len = FRAME_RAW_SIZE
+            elif header == (0xBA, 0xDD):
+                frame_len = BADD_FRAME_SIZE
             else:
                 # 非帧数据：尝试收集 CLI 文本行
                 c = self._buffer.pop(0)
@@ -147,6 +153,8 @@ class SerialReaderThread(QThread):
 
             frame = bytes(self._buffer[:frame_len])
 
+            mcu_extra = None
+
             if header == (0xAA, 0x55):
                 result = parse_frame(frame)
                 if result is None:
@@ -159,6 +167,29 @@ class SerialReaderThread(QThread):
                        float(pitch), float(roll), float(yaw),
                        0.0, 0.0, 0.0]  # 无陀螺数据
                 has_gyro = False
+
+            elif header == (0xBA, 0xDD):
+                # ── 0xBADD 遥测帧：固件 Task_Comm 实际发送 ──
+                result = parse_badd_frame(frame)
+                if result is None:
+                    self._buffer = self._buffer[frame_len:]
+                    self._error_count += 1
+                    continue
+
+                # 加速度/陀螺走同一条融合流水线（校准 → 死区 → Madgwick 出 roll/pitch）
+                raw = self._channels_from_fusion(result['accel_raw'], result['gyro_raw'])
+                # 偏航以 MCU 端卡尔曼为准（已融合磁力计），不用上位机 Madgwick 的偏航
+                raw[5] = float(result['yaw'])
+                has_gyro = True
+                mcu_extra = {
+                    'mag_heading': result['mag_heading'],
+                    'gyro_yaw': result['gyro_yaw'],
+                    'kf_gain': result['kf_gain'],
+                    'kf_updated': result['kf_updated'],
+                    'emergency_stop': result['emergency_stop'],
+                    'missed_cycles': result['missed_cycles'],
+                }
+
             else:
                 result = parse_raw_frame(frame)
                 if result is None:
@@ -167,46 +198,20 @@ class SerialReaderThread(QThread):
                     continue
 
                 # 上位机融合流水线: 校准 → 滤波 → Madgwick → 欧拉角
-                if self._frame_count < 5:
-                    print(f"[DEBUG] frame #{result['seq']} accel={result['accel_raw']} gyro={result['gyro_raw']}")
-                fusion_result = self._fusion.process(
-                    result['accel_raw'], result['gyro_raw'],
-                    int(time.time() * 1000)  # PC 时间戳代替 MCU 时间戳
-                )
-
-                # 从融合结果获取数据
-                ax_mg = fusion_result.get('accel_mg', 0.0)
-                # 确保是 3 元素
-                if isinstance(ax_mg, np.ndarray):
-                    ax_mg_list = [float(ax_mg[0]), float(ax_mg[1]), float(ax_mg[2])]
-                else:
-                    ax_mg_list = [0.0, 0.0, 0.0]
-
-                pitch = float(fusion_result.get('pitch', 0.0))
-                roll = float(fusion_result.get('roll', 0.0))
-                yaw = float(fusion_result.get('yaw', 0.0))
-
-                # 使用融合流水线输出的已校准+死区陀螺 dps
-                gyro_dps = fusion_result.get('gyro_dps', np.zeros(3))
-                if isinstance(gyro_dps, np.ndarray):
-                    gx_dps = float(gyro_dps[0])
-                    gy_dps = float(gyro_dps[1])
-                    gz_dps = float(gyro_dps[2])
-                else:
-                    gx_dps = gy_dps = gz_dps = 0.0
-
-                raw = ax_mg_list + [pitch, roll, yaw, gx_dps, gy_dps, gz_dps]
+                raw = self._channels_from_fusion(result['accel_raw'], result['gyro_raw'])
                 has_gyro = True
 
             self._buffer = self._buffer[frame_len:]
 
             self._frame_count += 1
 
-            # 丢帧检测
-            if self._last_seq >= 0:
-                expected = (self._last_seq + 1) & 0x7FFF
+            # 丢帧检测（0xBADD 是 8 位序号，旧协议是 15 位；换帧类型时重置基准）
+            mask = 0xFF if header == (0xBA, 0xDD) else 0x7FFF
+            if header == self._last_header and self._last_seq >= 0:
+                expected = (self._last_seq + 1) & mask
                 if result['seq'] != expected:
                     self._dropped += 1
+            self._last_header = header
             self._last_seq = result['seq']
 
             # 回传 ACK
@@ -244,11 +249,13 @@ class SerialReaderThread(QThread):
                     'error_count': self._error_count,
                     'dropped': self._dropped,
                 }
+                if mcu_extra is not None:
+                    data['mcu_extra'] = mcu_extra
                 self.frame_ready.emit(data)
 
     def stop(self):
         self._running = False
-        self.wait(2000)
+        self.wait(200)  # 读超时 1ms，线程应在 200ms 内退出，避免卡 UI
 
     def set_recorder(self, recorder):
         """设置 DataRecorder 引用 (由主线程调用)"""

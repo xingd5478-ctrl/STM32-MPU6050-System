@@ -1,8 +1,16 @@
-"""MPU6050 通信协议层：CRC16、帧解析、ACK"""
+"""MPU6050 通信协议层：CRC16、帧解析、ACK
+
+支持三种帧：
+- 0xBADD 40B 遥测帧 —— 固件 Task_Comm 当前实际发送（含偏航/磁航向/卡尔曼增益）
+- 0xAA55 30B 四元数 + 加速度（旧协议）
+- 0xAADD 20B 原始六轴（旧协议）
+"""
 
 import struct
 import numpy as np
-from config import FRAME_QUAT_ACCEL, FRAME_RAW_6AXIS, FRAME_SIZE, FRAME_PAYLOAD_LEN, FRAME_RAW_SIZE, FRAME_RAW_PAYLOAD_LEN, GYRO_SCALE
+from config import (FRAME_QUAT_ACCEL, FRAME_RAW_6AXIS, FRAME_SIZE, FRAME_PAYLOAD_LEN,
+                    FRAME_RAW_SIZE, FRAME_RAW_PAYLOAD_LEN, GYRO_SCALE,
+                    FRAME_BADD_TELEMETRY, BADD_FRAME_SIZE, BADD_CRC_LEN)
 
 
 def crc16(data: bytes) -> int:
@@ -102,6 +110,68 @@ def gyro_to_dps(raw: np.ndarray, lsb_per_dps: float = GYRO_SCALE) -> np.ndarray:
         角速度 (°/s)
     """
     return raw.astype(np.float64) / lsb_per_dps
+
+
+def parse_badd_frame(data: bytes) -> dict | None:
+    """解析 40 字节 0xBADD 遥测帧（固件 Task_Comm 实际发送）
+
+    Frame layout (all little-endian, see app_tasks.c Task_Comm):
+        [0-1]  0xBA 0xDD     [2]   seq
+        [3-4]  current_yaw   (int16, 0.1°)     [5-6]  target_yaw  (int16, 0.1°)
+        [7-8]  motor_left    (int16)           [9-10] motor_right (int16)
+        [11-12] ax  [13-14] ay  [15-16] az     (int16 raw LSB)
+        [17-18] gx  [19-20] gy  [21-22] gz     (int16 raw LSB)
+        [23]   emergency_stop  [24] heading_mode  [25] last_cmd_id
+        [26-27] jitter*10 (uint16)  [28] missed_cycles  [29] ver=0x01
+        [30-31] gyro_yaw (0.1°)  [32-33] mag_heading (0.1°)
+        [34-35] kf_gain  (uint16, ×1000)  [36] kf_updated  [37] q_mult*10
+        [38-39] CRC16
+
+    Returns:
+        dict 或 None（长度/帧头/CRC 不匹配）
+    """
+    if len(data) < BADD_FRAME_SIZE:
+        return None
+    if data[0] != 0xBA or data[1] != 0xDD:
+        return None
+    if not verify_crc(data, BADD_CRC_LEN):
+        return None
+
+    def i16(off: int) -> int:
+        return struct.unpack_from('<h', data, off)[0]
+
+    def u16(off: int) -> int:
+        return struct.unpack_from('<H', data, off)[0]
+
+    return {
+        'type': 'badd',
+        'seq': data[2],
+        # 角度：0.1° 定点 → 度
+        'yaw': i16(3) / 10.0,
+        'target_yaw': i16(5) / 10.0,
+        'motor_left': i16(7),
+        'motor_right': i16(9),
+        # 原始值（未换算）
+        'accel_raw': np.array([i16(11), i16(13), i16(15)], dtype=np.int16),
+        'gyro_raw': np.array([i16(17), i16(19), i16(21)], dtype=np.int16),
+        # 状态位
+        'emergency_stop': data[23],
+        'heading_mode': data[24],
+        'last_cmd_id': data[25],
+        # 注意：这个字段历史名叫 jitter，实际是「采集任务耗时」——
+        # 固件用 DWT 包住整段采集任务（两颗传感器 @100 kHz I2C ≈ 2.4 ms），×10 后塞进帧里。
+        # 恒定不变是正常的，I2C 传输时间由时钟决定。
+        'acq_time_us': u16(26) / 10.0,
+        'jitter_us': u16(26) / 10.0,   # 兼容旧代码的别名，语义见上
+        'missed_cycles': data[28],
+        'version': data[29],
+        # 扩展字段：三路偏航 + 卡尔曼状态
+        'gyro_yaw': i16(30) / 10.0,
+        'mag_heading': i16(32) / 10.0,
+        'kf_gain': u16(34) / 1000.0,
+        'kf_updated': data[36],
+        'q_mult': data[37] / 10.0,
+    }
 
 
 def parse_raw_frame(data: bytes) -> dict | None:

@@ -43,7 +43,8 @@ public class ReportingTests
     [Fact]
     public void RecordingIndex_Scan_ReadsHeaderAndRows()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"rec_{Guid.NewGuid():N}");
+        // 放测试程序目录下：部分受限环境（如本机沙箱）不允许写 %TEMP%
+        string dir = Path.Combine(AppContext.BaseDirectory, "test-tmp", $"rec_{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "test.csv");
         File.WriteAllLines(file, new[] { "time,ax,ay", "0,1,2", "1,2,3", "2,3,4" });

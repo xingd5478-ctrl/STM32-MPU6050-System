@@ -24,9 +24,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private readonly double[] _currentRaw = new double[9];
     private readonly double[] _currentFilt = new double[9];
-    private readonly Stopwatch _fpsStopwatch = Stopwatch.StartNew();
-    private double _fpsValue, _lastFpsTime;
-    private int _lastFpsFrame;
+    private readonly Func<double> _now;
+    private double _lastFrameAt = double.NegativeInfinity;
+    private double _lastPlaybackAt = double.NegativeInfinity;
+    private double _lastStatusUiAt = double.NegativeInfinity;
     private DateTime? _recEndTime;
     private bool _fftDirty;
     private int _paramMin, _paramMax;
@@ -55,9 +56,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private int _recHours = 3;
     private int _recMinutes;
 
-    public MainViewModel(Action<Action>? postToUi = null)
+    public MainViewModel(Action<Action>? postToUi = null, Func<double>? clock = null)
     {
         _postToUi = postToUi ?? (a => a());
+        var stopwatch = Stopwatch.StartNew();
+        _now = clock ?? (() => stopwatch.Elapsed.TotalSeconds);
         ConnectCommand = new RelayCommand(_ => ToggleConnection());
         RefreshPortsCommand = new RelayCommand(_ => RefreshPorts());
         ToggleRecordingCommand = new RelayCommand(_ => ToggleRecording());
@@ -154,7 +157,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Array.Clear(_currentRaw);
         Array.Clear(_currentFilt);
         _fftDirty = false;
-        _fpsValue = 0; _lastFpsTime = 0; _lastFpsFrame = 0;
+        _lastFrameAt = double.NegativeInfinity;
+        _lastPlaybackAt = double.NegativeInfinity;
+        _lastStatusUiAt = double.NegativeInfinity;
+        StatusFpsText = "帧率: 0 FPS";
 
         int gen = ++_serialGeneration;
         _serialThread = new SerialReaderThread { Recorder = Recorder };
@@ -182,6 +188,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         IsConnected = false;
         ConnectButtonText = "连接";
         CliStatusText = "";
+        StatusFpsText = "帧率: 0 FPS";
         StatusBarText = "已断开";
     }
 
@@ -208,16 +215,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     // ── 数据处理 ──
     private void ProcessFrame(FrameData fd, SerialStatus status)
     {
-        double now = _fpsStopwatch.Elapsed.TotalSeconds;
-        if (_lastFpsTime > 0)
-        {
-            double dt = now - _lastFpsTime;
-            double df = status.FrameCount - _lastFpsFrame;
-            double instant = dt > 0 ? df / dt : 0;
-            _fpsValue = 0.9 * _fpsValue + 0.1 * instant;
-        }
-        _lastFpsTime = now;
-        _lastFpsFrame = status.FrameCount;
+        double now = _now();
+        _lastFrameAt = now;
 
         _currentRaw[0] = fd.AxMg; _currentRaw[1] = fd.AyMg; _currentRaw[2] = fd.AzMg;
         _currentRaw[3] = fd.Pitch; _currentRaw[4] = fd.Roll; _currentRaw[5] = fd.Yaw;
@@ -232,11 +231,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Buffer.Push(_currentFilt, now);
         BufferRaw.Push(_currentRaw, now);
 
-        StatusFrameText = $"帧数: {status.FrameCount}";
-        StatusFpsText = $"帧率: {_fpsValue:0} FPS";
-        StatusDroppedText = $"掉帧: {status.Dropped}";
-        StatusErrorText = $"错误: {status.ErrorCount}";
-        StatusSeqText = $"序列号: {status.Seq}";
+        // 状态栏文字按 10Hz 刷新即可（数据本身仍是 100Hz 全量进缓冲），
+        // 避免每秒上百次属性变更拖慢界面。
+        if (now - _lastStatusUiAt >= 0.1)
+        {
+            _lastStatusUiAt = now;
+            StatusFrameText = $"帧数: {status.FrameCount}";
+            StatusFpsText = $"帧率: {status.Fps:0} FPS";
+            StatusDroppedText = $"掉帧: {status.Dropped}";
+            StatusErrorText = $"错误: {status.ErrorCount}";
+            StatusSeqText = $"序列号: {status.Seq}";
+        }
 
         _fftDirty = true;
     }
@@ -244,6 +249,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// <summary>数据回放帧（视图从 PlaybackDialog 回调进入）。</summary>
     public void ProcessPlaybackFrame(int frame, double[] raw9)
     {
+        _lastPlaybackAt = _now();
+
         for (int i = 0; i < 6; i++)
             _currentFilt[i] = FilterMgr.Apply(i, raw9[i]);
         _currentFilt[6] = raw9[6];
@@ -256,6 +263,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
         StatusDroppedText = "掉帧: 0";
         StatusErrorText = "错误: 0";
         StatusSeqText = $"序列号: {frame}";
+    }
+
+    /// <summary>脚本化投喂一帧原始数据：走与串口一致的处理链（滤波 + 双缓冲 + FFT 脏标记），
+    /// 供 CLI 离屏出图填充主界面波形/频谱/姿态。</summary>
+    public void FeedFrameForShot(double[] raw9, double t)
+    {
+        for (int i = 0; i < 9; i++) _currentRaw[i] = raw9[i];
+        for (int i = 0; i < 6; i++) _currentFilt[i] = FilterMgr.Apply(i, raw9[i]);
+        _currentFilt[6] = raw9[6];
+        _currentFilt[7] = raw9[7];
+        _currentFilt[8] = raw9[8];
+        Buffer.Push(_currentFilt, t);
+        BufferRaw.Push(_currentRaw, t);
+        _fftDirty = true;
+        StatusFrameText = $"帧数: {Buffer.TotalCount}";
+        StatusFpsText = "帧率: 回放";
+        StatusDroppedText = "掉帧: 0";
+        StatusErrorText = "错误: 0";
+        StatusSeqText = $"序列号: {Buffer.TotalCount}";
+        StatusBarText = "就绪";
     }
 
     public bool ConsumeFftDirty()
@@ -334,7 +361,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            ErrorMessage?.Invoke($"无法开始记录: {ex.Message}");
+            ErrorMessage?.Invoke($"无法开始记录: {ex.Message}\n\n请确认保存目录可写（程序会自动改用“文档\\MPU6050\\recordings”）。");
             return;
         }
         IsRecording = true;
@@ -362,11 +389,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ErrorMessage?.Invoke($"定时记录已自动停止\n\n保存路径: {path}\n总点数: {count}");
     }
 
-    /// <summary>每秒检查一次记录倒计时；由视图的 1s 定时器调用。</summary>
-    public void CheckRecordingTimer()
+    /// <summary>
+    /// 每秒一次的界面刷新（由视图的 1s 定时器调用）：记录倒计时 + 帧率归零。
+    /// 串口停止、回放结束或暂停后，帧率不会自己再变（没有新帧就没有新状态），
+    /// 这里在 1.5s 没有新帧时把它归零，避免状态栏一直显示最后那个数。
+    /// </summary>
+    public void TickStatus()
     {
         if (IsRecording && Recorder.IsRecording)
             RecordLabelText = $"记录中: {Recorder.PointCount} 点";
+
+        double now = _now();
+        bool streaming = now - _lastFrameAt <= 1.5;
+        bool playing = now - _lastPlaybackAt <= 1.5;
+        if (!streaming && !playing && StatusFpsText != "帧率: 0 FPS")
+            StatusFpsText = "帧率: 0 FPS";
 
         if (!IsRecording || _recEndTime is null) return;
         int remain = (int)(_recEndTime.Value - DateTime.Now).TotalSeconds;

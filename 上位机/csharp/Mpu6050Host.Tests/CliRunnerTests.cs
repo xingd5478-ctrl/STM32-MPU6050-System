@@ -11,7 +11,10 @@ public class CliRunnerTests
     public void AllanCommand_WritesJsonWithBenchmarkArw()
     {
         var csv = TestData.Locate("实验/实验数据/4/static_2h.csv");
-        var output = Path.Combine(Path.GetTempPath(), $"allan_{Guid.NewGuid():N}.json");
+        // 放测试程序目录下：部分受限环境（如本机沙箱）不允许写 %TEMP%
+        string dir = Path.Combine(AppContext.BaseDirectory, "test-tmp");
+        Directory.CreateDirectory(dir);
+        var output = Path.Combine(dir, $"allan_{Guid.NewGuid():N}.json");
         try
         {
             int code = CliRunner.Run(new[] { "--allan", csv, "--channel", "gz_dps", "--fs", "100", "--output", output });

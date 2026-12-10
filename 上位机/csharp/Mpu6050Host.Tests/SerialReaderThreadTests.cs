@@ -19,19 +19,25 @@ public class SerialReaderThreadTests
 
         public void Feed(byte[] bytes)
         {
-            foreach (var b in bytes) _rx.Enqueue(b);
+            lock (_rx)
+            {
+                foreach (var b in bytes) _rx.Enqueue(b);
+            }
         }
 
         public int Read(byte[] buffer, int offset, int count)
         {
-            if (_rx.Count == 0) throw new TimeoutException();
-            int n = 0;
-            while (_rx.Count > 0 && n < count)
+            lock (_rx)
             {
-                buffer[offset + n] = _rx.Dequeue();
-                n++;
+                if (_rx.Count == 0) throw new TimeoutException();
+                int n = 0;
+                while (_rx.Count > 0 && n < count)
+                {
+                    buffer[offset + n] = _rx.Dequeue();
+                    n++;
+                }
+                return n;
             }
-            return n;
         }
 
         public void Write(byte[] buffer, int offset, int count)
@@ -50,7 +56,7 @@ public class SerialReaderThreadTests
         thread.FrameReady += (fd, _) => { received = fd; evt.Set(); };
 
         thread.Start("COM1", 460800);
-        Thread.Sleep(50); // 等 stopwatch 超过 33ms 节流阈值，让首帧通过
+        Thread.Sleep(50); // 等后台线程把串口打开，确保 ACK 能回写
         fake.Feed(BuildQuatFrame(seq: 0x42, q0: 1, q1: 0, q2: 0, q3: 0, ax: 100, ay: 200, az: 300));
 
         Assert.True(evt.Wait(TimeSpan.FromSeconds(3)), "未收到 FrameReady 事件");
@@ -63,6 +69,74 @@ public class SerialReaderThreadTests
         Assert.Contains(ProtocolConstants.AckByte, fake.Written);
 
         thread.Stop();
+    }
+
+    [Fact]
+    public void EveryFrameRaisesEvent_NoGuiThrottle()
+    {
+        // 界面以前把 FrameReady 限流到 30Hz，导致 100Hz 的数据只有 30 帧/秒进缓冲，
+        // 帧率和 FFT 频率轴都不对。这里锁住“每帧都要上报”这一行为。
+        var fake = new FakeSerialStream();
+        var thread = new SerialReaderThread((name, baud) => fake);
+        int count = 0;
+        var got3 = new ManualResetEventSlim(false);
+        thread.FrameReady += (_, _) =>
+        {
+            if (Interlocked.Increment(ref count) >= 3) got3.Set();
+        };
+
+        thread.Start("COM1", 460800);
+        Thread.Sleep(50);
+        for (int seq = 0; seq < 3; seq++)
+            fake.Feed(BuildQuatFrame(seq, q0: 1, q1: 0, q2: 0, q3: 0, ax: 100, ay: 200, az: 300));
+
+        Assert.True(got3.Wait(TimeSpan.FromSeconds(3)), $"3 帧应触发 3 次 FrameReady，实际 {count}");
+        Assert.True(count >= 3);
+
+        thread.Stop();
+    }
+
+    [Fact]
+    public void ParsesBaddTelemetryFrame_FromFakeStream()
+    {
+        var fake = new FakeSerialStream();
+        var thread = new SerialReaderThread((name, baud) => fake);
+        FrameData? received = null;
+        SerialStatus status = default;
+        var evt = new ManualResetEventSlim(false);
+        thread.FrameReady += (fd, st) => { received = fd; status = st; evt.Set(); };
+
+        thread.Start("COM1", 460800);
+        Thread.Sleep(50);
+        fake.Feed(BuildBaddFrame(seq: 7, ax: 16384, ay: 0, az: 0, gx: 131, gy: 0, gz: 0));
+
+        Assert.True(evt.Wait(TimeSpan.FromSeconds(3)), "未收到 FrameReady 事件（0xBADD 帧未被识别）");
+        Assert.NotNull(received);
+        Assert.True(received!.Value.HasGyro);
+        Assert.Equal(1000.0, received.Value.AxMg, 3);   // 16384 LSB = 1 g
+        Assert.Equal(1, status.FrameCount);
+        Assert.Equal(7, status.Seq);
+
+        thread.Stop();
+    }
+
+    private static byte[] BuildBaddFrame(int seq, short ax, short ay, short az,
+        short gx, short gy, short gz)
+    {
+        var f = new byte[ProtocolConstants.BaddFrameSize];
+        f[0] = 0xBA;
+        f[1] = 0xDD;
+        f[2] = (byte)seq;
+        WriteInt16Le(f, 11, ax);
+        WriteInt16Le(f, 13, ay);
+        WriteInt16Le(f, 15, az);
+        WriteInt16Le(f, 17, gx);
+        WriteInt16Le(f, 19, gy);
+        WriteInt16Le(f, 21, gz);
+        ushort crc = Crc16.Compute(f, 0, ProtocolConstants.BaddCrcLen);
+        f[38] = (byte)(crc & 0xFF);
+        f[39] = (byte)(crc >> 8);
+        return f;
     }
 
     private static byte[] BuildQuatFrame(int seq, float q0, float q1, float q2, float q3,

@@ -64,6 +64,16 @@ public sealed class SpectrogramDialog : Window
         Content = root;
     }
 
+    /// <summary>按名称选择通道（供 CLI 出图调用）。</summary>
+    public void SelectChannel(string name)
+    {
+        int i = Array.IndexOf(ChannelNames, name);
+        if (i >= 0) _chCombo.SelectedIndex = i;
+    }
+
+    /// <summary>运行一次时频分析并刷新界面（供 CLI 出图调用）。</summary>
+    public void RunAnalysis() => Analyze();
+
     private void Analyze()
     {
         var (_, d) = _buffer.GetChannel(_chCombo.SelectedIndex);

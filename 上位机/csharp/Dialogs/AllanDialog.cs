@@ -12,17 +12,42 @@ namespace Mpu6050Host.Dialogs;
 public sealed class AllanDialog : Window
 {
     private const double SampleRate = 100.0;
-    private static readonly string[] ChannelNames =
-        { "AX", "AY", "AZ", "Pitch", "Roll", "Yaw", "GX", "GY", "GZ" };
-    // C# 自录 CSV 的列映射（20 列）：AX=2..GZ=10
-    private static readonly int[] CsvChannelMap = { 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+
+    /// <summary>通道量纲。加计与陀螺的噪声系数单位不同；姿态角是角度而非角速率，
+    /// Allan 方差的白噪声模型（σ ∝ τ^-1/2）对它不成立，故 IsRate=false 时禁用。</summary>
+    private sealed record ChannelInfo(
+        string Name, string RateUnit, string WalkUnit, string WalkName,
+        string VarUnit, bool IsRate)
+    {
+        public override string ToString() => Name;
+    }
+
+    private static ChannelInfo Accel(string n) => new(n, "mg", "mg/√h", "VRW (速度随机游走)", "mg²", true);
+    private static ChannelInfo Gyro(string n) => new(n, "°/s", "°/√h", "ARW (角度随机游走)", "°²", true);
+    private static ChannelInfo Angle(string n) => new(n, "°", "", "", "", false);
+
+    private static readonly ChannelInfo[] Channels =
+    {
+        Accel("AX"), Accel("AY"), Accel("AZ"),
+        Angle("Pitch"), Angle("Roll"), Angle("Yaw"),
+        Gyro("GX"), Gyro("GY"), Gyro("GZ"),
+    };
+
+    // 各通道在 CSV 中可能出现的列名，按优先级排列。不同来源的 CSV 列名与列序不一致
+    // （自录 ax_mg 共 20 列、仓库基准 ax_g 共 15 列），一律按列名解析。
+    private static readonly string[][] CsvNames =
+    {
+        new[] { "ax_mg", "ax_g" }, new[] { "ay_mg", "ay_g" }, new[] { "az_mg", "az_g" },
+        new[] { "pitch_deg" }, new[] { "roll_deg" }, new[] { "yaw_deg" },
+        new[] { "gx_dps" }, new[] { "gy_dps" }, new[] { "gz_dps" },
+    };
 
     private readonly DataBuffer _buffer;
     private readonly ComboBox _chCombo = new();
     private readonly ScottPlot.WPF.WpfPlot _allanPlot = new();
     private readonly TextBox _info = new();
     private double[,]? _csvData;
-    private int _csvColCount;
+    private string[]? _csvHeader;
 
     public AllanDialog(DataBuffer buffer)
     {
@@ -35,7 +60,7 @@ public sealed class AllanDialog : Window
 
         var top = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
         top.Children.Add(new TextBlock { Text = "通道:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
-        foreach (string n in ChannelNames) _chCombo.Items.Add(n);
+        foreach (var c in Channels) _chCombo.Items.Add(c);
         _chCombo.SelectedIndex = 0;
         _chCombo.Width = 100;
         top.Children.Add(_chCombo);
@@ -65,23 +90,46 @@ public sealed class AllanDialog : Window
         Content = root;
     }
 
+    /// <summary>按名称选择通道，未知名称保持默认（供 CLI 出图调用）。</summary>
+    public void SelectChannel(string name)
+    {
+        for (int i = 0; i < Channels.Length; i++)
+            if (Channels[i].Name == name) { _chCombo.SelectedIndex = i; return; }
+    }
+
+    /// <summary>运行一次 Allan 分析并刷新界面（供 CLI 出图调用）。</summary>
+    public void RunAnalysis() => Analyze();
+
     private void Analyze()
     {
         double[] data;
         double fs = SampleRate;
+        int ch = _chCombo.SelectedIndex;
+        var info = Channels[ch];
+
+        if (!info.IsRate)
+        {
+            _allanPlot.Plot.Clear();
+            _allanPlot.Refresh();
+            _info.Text = $"{info.Name} 是姿态角（度），不是角速率。\n"
+                       + "Allan 方差的白噪声模型（σ ∝ τ^-1/2）只适用于角速率或加速度，\n"
+                       + "请改选 AX/AY/AZ（加计，mg）或 GX/GY/GZ（陀螺，°/s）。";
+            return;
+        }
 
         if (_csvData is not null)
         {
-            int ch = _chCombo.SelectedIndex;
-            int col = CsvChannelMap[ch];
-            if (col >= _csvColCount) { _info.Text = "CSV 列数不足"; return; }
+            var resolved = ResolveCsv(ch);
+            if (resolved is null) { _info.Text = $"CSV 中找不到 {info.Name} 对应的列（候选：{string.Join("/", CsvNames[ch])}）"; return; }
+            var (col, adj) = resolved.Value;
+            info = adj;
             int rows = _csvData.GetLength(0);
             data = new double[rows];
             for (int r = 0; r < rows; r++) data[r] = _csvData[r, col];
         }
         else
         {
-            var (_, d) = _buffer.GetChannel(_chCombo.SelectedIndex);
+            var (_, d) = _buffer.GetChannel(ch);
             if (d.Length < 100) { _info.Text = "数据不足（<100 点），请先采集或加载 CSV"; return; }
             data = d;
         }
@@ -100,12 +148,12 @@ public sealed class AllanDialog : Window
         _allanPlot.Refresh();
 
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"数据源: {(_csvData is not null ? "CSV" : "实时缓冲区")}  通道: {ChannelNames[_chCombo.SelectedIndex]}  采样率: {fs:0} Hz");
-        sb.AppendLine($"ARW (角度随机游走): {(double.IsNaN(res.AngleRandomWalk) ? "无法估计" : $"{res.AngleRandomWalk:F4} °/√h")}");
-        sb.AppendLine($"零偏不稳定性: {res.BiasInstability:F6} °/s");
+        sb.AppendLine($"数据源: {(_csvData is not null ? "CSV" : "实时缓冲区（原始）")}  通道: {info.Name} ({info.RateUnit})  采样率: {fs:0} Hz");
+        sb.AppendLine($"{info.WalkName}: {(double.IsNaN(res.AngleRandomWalk) ? "无法估计" : $"{res.AngleRandomWalk:F4} {info.WalkUnit}")}");
+        sb.AppendLine($"零偏不稳定性: {res.BiasInstability:E6} {info.RateUnit}");
         if (!double.IsNaN(res.RateRandomWalk))
-            sb.AppendLine($"RRW (速率随机游走): {res.RateRandomWalk:F4} (°/s)/√h");
-        sb.AppendLine($"R_opt = {res.ROpt:E4}   Q_opt = {(double.IsNaN(res.QOpt) ? "N/A" : res.QOpt.ToString("E4"))}");
+            sb.AppendLine($"RRW (速率随机游走): {res.RateRandomWalk:F4} {info.WalkUnit}");
+        sb.AppendLine($"R_opt = {res.ROpt:E4} {info.VarUnit}   Q_opt = {(double.IsNaN(res.QOpt) ? "N/A" : res.QOpt.ToString("E4") + " " + info.VarUnit)}");
         _info.Text = sb.ToString();
     }
 
@@ -116,38 +164,33 @@ public sealed class AllanDialog : Window
 
         try
         {
-            var lines = File.ReadAllLines(dlg.FileName);
-            if (lines.Length < 2) { _info.Text = "CSV 无数据"; return; }
+            var (header, data) = CsvReader.LoadMatrix(dlg.FileName);
+            if (data.GetLength(0) < 100) { _info.Text = "CSV 有效行数不足（<100）"; return; }
 
-            // 用数据行的实际列数（Python 版 header 17 列但数据 20 列，不能信 header）
-            var rows = new List<double[]>();
-            foreach (string line in lines.Skip(1))
-            {
-                var parts = line.Split(',');
-                var row = new double[parts.Length];
-                bool ok = true;
-                for (int c = 0; c < parts.Length; c++)
-                {
-                    if (!double.TryParse(parts[c], System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out row[c]))
-                    { ok = false; break; }
-                }
-                if (ok) rows.Add(row);
-            }
-
-            if (rows.Count < 100) { _info.Text = "CSV 有效行数不足（<100）"; return; }
-
-            _csvColCount = rows[0].Length;
-            _csvData = new double[rows.Count, _csvColCount];
-            for (int r = 0; r < rows.Count; r++)
-                for (int c = 0; c < _csvColCount; c++)
-                    _csvData[r, c] = rows[r][c];
-
-            _info.Text = $"已加载 {rows.Count} 行 / {_csvColCount} 列\n{Path.GetFileName(dlg.FileName)}";
+            _csvHeader = header;
+            _csvData = data;
+            _info.Text = $"已加载 {data.GetLength(0)} 行 / {data.GetLength(1)} 列\n{Path.GetFileName(dlg.FileName)}";
         }
         catch (Exception ex)
         {
             _info.Text = $"CSV 加载失败: {ex.Message}";
         }
+    }
+
+    /// <summary>按列名解析通道列；加速度数据在 g 单位文件中改用 g 量纲标注。</summary>
+    private (int Col, ChannelInfo Info)? ResolveCsv(int chIdx)
+    {
+        if (_csvHeader is null) return null;
+        foreach (string name in CsvNames[chIdx])
+        {
+            int i = Array.IndexOf(_csvHeader, name);
+            if (i < 0) continue;
+            var info = Channels[chIdx];
+            // "_g" 结尾且非 "_mg" 的加速度列以 g 计，量纲随之调整
+            if (name.EndsWith("_g") && !name.EndsWith("_mg"))
+                info = new ChannelInfo(info.Name, "g", "g/√h", info.WalkName, "g²", true);
+            return (i, info);
+        }
+        return null;
     }
 }

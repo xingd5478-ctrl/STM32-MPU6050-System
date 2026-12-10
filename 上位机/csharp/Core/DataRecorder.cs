@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Mpu6050Host.Core.Storage;
 
 namespace Mpu6050Host.Core;
 
@@ -17,21 +18,35 @@ public sealed class DataRecorder
 
     public DataRecorder(string? baseDir = null)
     {
-        _baseDir = baseDir ?? Path.Combine(AppContext.BaseDirectory, "recordings");
+        // 默认写在 exe 同级 recordings；该位置不可写（Program Files / 只读盘）时自动换到“文档”
+        _baseDir = string.IsNullOrWhiteSpace(baseDir) ? DataPaths.RecordingsDirectory : baseDir;
     }
 
-    /// <summary>开始记录，返回文件路径。</summary>
+    /// <summary>开始记录，返回文件路径。目录不可写时自动改用可写目录。</summary>
     public string Start()
     {
         lock (_lock)
         {
-            Directory.CreateDirectory(_baseDir);
+            _baseDir = DataPaths.ResolveWritableDirectory(_baseDir, DataPaths.RecordingsDirectory);
+
             string ts = DateTime.Now.ToString("yyyyMMdd_HHmmss");
             FilePath = Path.Combine(_baseDir, $"mpu6050_{ts}.csv");
-            _writer = new StreamWriter(FilePath, false, new UTF8Encoding(true));
-            _writer.WriteLine(
-                "time,frame,ax_mg,ay_mg,az_mg,pitch_deg,roll_deg,yaw_deg,gx_dps,gy_dps,gz_dps," +
-                "ax_filt,ay_filt,az_filt,pitch_filt,roll_filt,yaw_filt,gx_filt,gy_filt,gz_filt");
+            try
+            {
+                _writer = new StreamWriter(FilePath, false, new UTF8Encoding(true));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 换一个可写目录再试一次，仍失败则把原因交给界面提示
+                string retryDir = DataPaths.ResolveWritableDirectory(
+                    Path.Combine(DataPaths.DocumentsDirectory, "recordings"),
+                    Path.Combine(DataPaths.TempDirectory, "recordings"));
+                _baseDir = retryDir;
+                FilePath = Path.Combine(_baseDir, $"mpu6050_{ts}.csv");
+                _writer = new StreamWriter(FilePath, false, new UTF8Encoding(true));
+            }
+
+            _writer.WriteLine(CsvExport.Header);
             IsRecording = true;
             PointCount = 0;
             return FilePath;

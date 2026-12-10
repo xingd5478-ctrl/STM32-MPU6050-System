@@ -36,7 +36,7 @@ public sealed class FilterCompareDialog : Window
         _chCombo.Width = 100;
         top.Children.Add(_chCombo);
         _runBtn = new Button { Content = "运行对比", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 2, 10, 2) };
-        _runBtn.Click += (_, _) => Run();
+        _runBtn.Click += async (_, _) => await RunAsync();
         top.Children.Add(_runBtn);
         DockPanel.SetDock(top, Dock.Top);
         root.Children.Add(top);
@@ -52,7 +52,17 @@ public sealed class FilterCompareDialog : Window
         Content = root;
     }
 
-    private async void Run()
+    /// <summary>按名称选择通道（供 CLI 出图调用）。</summary>
+    public void SelectChannel(string name)
+    {
+        int i = Array.IndexOf(ChannelNames, name);
+        if (i >= 0) _chCombo.SelectedIndex = i;
+    }
+
+    /// <summary>运行一次滤波对比并刷新界面（供 CLI 出图调用，需在处理消息的线程上等待）。</summary>
+    public Task RunForShot() => RunAsync();
+
+    private async Task RunAsync()
     {
         var (_, d) = _buffer.GetChannel(_chCombo.SelectedIndex);
         if (d.Length < 10)

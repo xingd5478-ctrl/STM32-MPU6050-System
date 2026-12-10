@@ -4,14 +4,17 @@ namespace Mpu6050Host.Core.Protocol;
 public static class ProtocolConstants
 {
     // 帧类型 (uint16, big-endian)
-    public const ushort FrameQuatAccel = 0xAA55; // 30B 四元数+加速度帧
-    public const ushort FrameRaw6Axis  = 0xAADD; // 20B 原始 6 轴帧
+    public const ushort FrameQuatAccel     = 0xAA55; // 30B 四元数+加速度帧
+    public const ushort FrameRaw6Axis      = 0xAADD; // 20B 原始 6 轴帧
+    public const ushort FrameBaddTelemetry = 0xBADD; // 40B 遥测帧（固件 Task_Comm 实际发送）
 
     // 帧尺寸
     public const int QuatFrameSize      = 30;
     public const int QuatPayloadLen     = 24;
     public const int RawFrameSize       = 20;
     public const int RawPayloadLen      = 18;   // CRC 覆盖的字节数 (header 6 + data 12)
+    public const int BaddFrameSize      = 40;
+    public const int BaddCrcLen         = 38;   // CRC 覆盖的字节数 (header 2 + seq 1 + 数据 35)
 
     // 数据转换比例
     public const double AccelLsbPerG   = 16384.0; // ±2g 量程
@@ -59,6 +62,12 @@ public readonly record struct QuatAccelFrame(
     float Q0, float Q1, float Q2, float Q3,
     short Ax, short Ay, short Az);
 
+/// <summary>0xBADD 遥测帧解析结果（40 字节）。当前只取序号与六轴，其余遥测字段未接入 UI。</summary>
+public readonly record struct BaddTelemetryFrame(
+    int Seq,
+    short Ax, short Ay, short Az,
+    short Gx, short Gy, short Gz);
+
 public static class FrameParser
 {
     /// <summary>从帧头判断帧类型。返回 None 表示不是已知帧头。</summary>
@@ -67,8 +76,9 @@ public static class FrameParser
         ushort header = (ushort)((b0 << 8) | b1);
         return header switch
         {
-            ProtocolConstants.FrameRaw6Axis  => FrameType.Raw6Axis,
-            ProtocolConstants.FrameQuatAccel => FrameType.QuatAccel,
+            ProtocolConstants.FrameRaw6Axis      => FrameType.Raw6Axis,
+            ProtocolConstants.FrameQuatAccel     => FrameType.QuatAccel,
+            ProtocolConstants.FrameBaddTelemetry => FrameType.BaddTelemetry,
             _ => FrameType.None,
         };
     }
@@ -114,6 +124,33 @@ public static class FrameParser
         return new QuatAccelFrame(seq, q0, q1, q2, q3, ax, ay, az);
     }
 
+    /// <summary>解析 40 字节 0xBADD 遥测帧（帧头 BA DD，CRC16 over 0..37）。失败返回 null。</summary>
+    /// <remarks>
+    /// 固件 app_tasks.c Task_Comm 的实际布局（本机只取六轴与序号）：
+    ///   [2] seq(1B)          [3] yaw*10        [5] target_yaw*10
+    ///   [7] motor_left       [9] motor_right
+    ///   [11] ax  [13] ay  [15] az  [17] gx  [19] gy  [21] gz
+    ///   [23] 急停  [24] heading_mode  [25] last_cmd_id  [26] jitter*10
+    ///   [28] missed_cycles   [29] ver=0x01   [30-37] 扩展 KF/磁力计字段  [38-39] CRC16
+    /// </remarks>
+    public static BaddTelemetryFrame? ParseBaddTelemetry(byte[] frame)
+    {
+        if (frame.Length < ProtocolConstants.BaddFrameSize) return null;
+        if (DetectType(frame[0], frame[1]) != FrameType.BaddTelemetry) return null;
+        if (!VerifyCrc(frame, ProtocolConstants.BaddCrcLen)) return null;
+
+        int seq = frame[2];
+
+        short ax = ReadInt16Le(frame, 11);
+        short ay = ReadInt16Le(frame, 13);
+        short az = ReadInt16Le(frame, 15);
+        short gx = ReadInt16Le(frame, 17);
+        short gy = ReadInt16Le(frame, 19);
+        short gz = ReadInt16Le(frame, 21);
+
+        return new BaddTelemetryFrame(seq, ax, ay, az, gx, gy, gz);
+    }
+
     /// <summary>四元数 → 欧拉角（度）。与 Python 版 quaternion_to_euler / Madgwick.get_euler 一致。</summary>
     public static (double Roll, double Pitch, double Yaw) QuaternionToEuler(
         double q0, double q1, double q2, double q3)
@@ -144,4 +181,5 @@ public enum FrameType
     None,
     Raw6Axis,
     QuatAccel,
+    BaddTelemetry,
 }

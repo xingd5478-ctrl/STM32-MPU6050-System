@@ -9,6 +9,52 @@
 import numpy as np
 
 
+def detect_bad_frames(crc=None, gyro=None, gyro_limit=5.0):
+    """判定静态标定数据中的坏帧 (CRC 校验失败 或 陀螺幅值超限)
+
+    Parameters
+    ----------
+    crc : 1D array or None
+        crc_ok 列 (1=好帧, 0=坏帧); 无该列时传 None
+    gyro : (N, 轴数) array or None
+        陀螺各轴角速度 (°/s)。静态零速下超限样本物理不可能
+    gyro_limit : float
+        陀螺幅值上限 (°/s), 默认 5
+
+    Returns
+    -------
+    good : 1D bool array, True 表示保留该帧
+    """
+    good = None
+    if crc is not None:
+        crc = np.asarray(crc).ravel()
+        good = crc >= 1
+
+    if gyro is not None:
+        gyro = np.asarray(gyro, dtype=float)
+        if gyro.ndim == 1:
+            gyro = gyro[:, None]
+        if good is None:
+            good = np.ones(gyro.shape[0], dtype=bool)
+        good = good & ~np.any(np.abs(gyro) > gyro_limit, axis=1)
+
+    if good is None:
+        raise ValueError("detect_bad_frames 需要 crc 或 gyro 至少之一")
+    return good
+
+
+def clean_static_frames(data, crc=None, gyro=None, gyro_limit=5.0):
+    """剔除静态标定数据中的坏帧
+
+    Returns
+    -------
+    cleaned : 保留帧的数据 (与输入同形, 沿第 0 轴筛选)
+    good : 1D bool array, 保留掩码
+    """
+    good = detect_bad_frames(crc=crc, gyro=gyro, gyro_limit=gyro_limit)
+    return np.asarray(data)[good], good
+
+
 def allan_variance(data, fs, octave=True):
     """计算 Allan 方差
 
@@ -113,7 +159,7 @@ def compute_allan(data, fs, plot_flag=False):
 
     # 速率随机游走 (斜率 +1/2, 在长 tau 处)
     long_tau = tau > 100
-    if long_tau.sum() > 5:
+    if long_tau.sum() >= 3:
         idx_300 = np.argmin(np.abs(tau - 300))
         K = adev[idx_300] * np.sqrt(300)  # (°/s)/√h
         params['rate_random_walk'] = K

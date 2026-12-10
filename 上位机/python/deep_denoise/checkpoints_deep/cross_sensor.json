@@ -1,0 +1,66 @@
+[
+  {
+    "name": "MPU6050",
+    "grade": "Consumer",
+    "ARW": 6.02,
+    "RRW": 6.31,
+    "source": "This work (measured)",
+    "ref": "\u2014"
+  },
+  {
+    "name": "MPU9250",
+    "grade": "Consumer",
+    "ARW": 3.78,
+    "RRW": 5.79,
+    "source": "Han et al. 2019",
+    "ref": "Sensors, 19(3), 2019"
+  },
+  {
+    "name": "ICM-20948",
+    "grade": "Consumer",
+    "ARW": 2.85,
+    "RRW": 2.31,
+    "source": "Li et al. 2021",
+    "ref": "IEEE Sensors J, 21(8), 2021"
+  },
+  {
+    "name": "ICM-42688-P",
+    "grade": "Consumer",
+    "ARW": 1.72,
+    "RRW": 1.93,
+    "source": "TDK InvenSense 2022",
+    "ref": "Datasheet DS-000347"
+  },
+  {
+    "name": "BMI160",
+    "grade": "Consumer",
+    "ARW": 2.07,
+    "RRW": 1.45,
+    "source": "Bosch Sensortec 2020",
+    "ref": "Datasheet BST-BMI160-DS000"
+  },
+  {
+    "name": "ADIS16470",
+    "grade": "Industrial",
+    "ARW": 0.34,
+    "RRW": 0.08,
+    "source": "Analog Devices 2023",
+    "ref": "Datasheet ADIS16470"
+  },
+  {
+    "name": "ADIS16490",
+    "grade": "Tactical",
+    "ARW": 0.09,
+    "RRW": 0.01,
+    "source": "Analog Devices 2021",
+    "ref": "Datasheet ADIS16490"
+  },
+  {
+    "name": "HG4930",
+    "grade": "Navigation",
+    "ARW": 0.03,
+    "RRW": 0.003,
+    "source": "Honeywell 2019",
+    "ref": "Datasheet N61-1638-000"
+  }
+]

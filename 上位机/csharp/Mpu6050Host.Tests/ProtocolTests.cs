@@ -48,6 +48,35 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void ParseBaddTelemetry_RoundTrip_ReturnsValues()
+    {
+        var frame = BuildBaddFrame(seq: 0x5A, ax: -100, ay: 200, az: 16384, gx: 10, gy: -20, gz: 30);
+        var parsed = FrameParser.ParseBaddTelemetry(frame);
+
+        Assert.NotNull(parsed);
+        var f = parsed!.Value;
+        Assert.Equal(0x5A, f.Seq);
+        Assert.Equal((short)-100, f.Ax);
+        Assert.Equal((short)200, f.Ay);
+        Assert.Equal((short)16384, f.Az);
+        Assert.Equal((short)10, f.Gx);
+        Assert.Equal((short)-20, f.Gy);
+        Assert.Equal((short)30, f.Gz);
+    }
+
+    [Fact]
+    public void ParseBaddTelemetry_CorruptedCrc_ReturnsNull()
+    {
+        var frame = BuildBaddFrame(0, 1, 2, 3, 4, 5, 6);
+        frame[^1] ^= 0xFF; // 翻转 CRC 高位字节
+        Assert.Null(FrameParser.ParseBaddTelemetry(frame));
+    }
+
+    [Fact]
+    public void ParseBaddTelemetry_IsDetectedAsBadd()
+        => Assert.Equal(FrameType.BaddTelemetry, FrameParser.DetectType(0xBA, 0xDD));
+
+    [Fact]
     public void QuaternionToEuler_Identity_ReturnsZero()
     {
         var (roll, pitch, yaw) = FrameParser.QuaternionToEuler(1, 0, 0, 0);
@@ -81,6 +110,24 @@ public class ProtocolTests
         ushort crc = Crc16.Compute(f, 0, ProtocolConstants.RawPayloadLen);
         f[18] = (byte)(crc & 0xFF);
         f[19] = (byte)(crc >> 8);
+        return f;
+    }
+
+    private static byte[] BuildBaddFrame(byte seq, short ax, short ay, short az, short gx, short gy, short gz)
+    {
+        var f = new byte[ProtocolConstants.BaddFrameSize];
+        f[0] = 0xBA;
+        f[1] = 0xDD;
+        f[2] = seq;
+        f[11] = (byte)(ax & 0xFF); f[12] = (byte)((ax >> 8) & 0xFF);
+        f[13] = (byte)(ay & 0xFF); f[14] = (byte)((ay >> 8) & 0xFF);
+        f[15] = (byte)(az & 0xFF); f[16] = (byte)((az >> 8) & 0xFF);
+        f[17] = (byte)(gx & 0xFF); f[18] = (byte)((gx >> 8) & 0xFF);
+        f[19] = (byte)(gy & 0xFF); f[20] = (byte)((gy >> 8) & 0xFF);
+        f[21] = (byte)(gz & 0xFF); f[22] = (byte)((gz >> 8) & 0xFF);
+        ushort crc = Crc16.Compute(f, 0, ProtocolConstants.BaddCrcLen);
+        f[38] = (byte)(crc & 0xFF);
+        f[39] = (byte)(crc >> 8);
         return f;
     }
 

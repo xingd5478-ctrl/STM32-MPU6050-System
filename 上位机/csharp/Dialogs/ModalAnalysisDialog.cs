@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -51,7 +52,7 @@ public sealed class ModalAnalysisDialog : Window
         _thresholdBox.Width = 50;
         top.Children.Add(_thresholdBox);
         _runBtn = new Button { Content = "运行 FDD", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(10, 2, 10, 2) };
-        _runBtn.Click += (_, _) => Run();
+        _runBtn.Click += async (_, _) => await RunAsync();
         top.Children.Add(_runBtn);
         top.Children.Add(new TextBlock { Text = "振型:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 4, 0) });
         _modeCombo.Width = 160;
@@ -177,7 +178,19 @@ public sealed class ModalAnalysisDialog : Window
         _tipVisual.Transform = new TranslateTransform3D(v);
     }
 
-    private async void Run()
+    /// <summary>配置 NFFT 与峰值阈值（供 CLI 出图调用）。</summary>
+    public void Configure(int nfft, double threshold)
+    {
+        string s = nfft.ToString(CultureInfo.InvariantCulture);
+        foreach (var item in _nfftCombo.Items)
+            if (item?.ToString() == s) { _nfftCombo.SelectedItem = item; break; }
+        _thresholdBox.Text = threshold.ToString("0.####", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>运行一次 FDD 模态识别并刷新界面（供 CLI 出图调用，需在处理消息的线程上等待）。</summary>
+    public Task RunForShot() => RunAsync();
+
+    private async Task RunAsync()
     {
         var (t, data) = _buffer.GetAll();
         int nfft = int.Parse(_nfftCombo.Text);

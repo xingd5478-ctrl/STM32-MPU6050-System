@@ -32,6 +32,34 @@ public static class CsvReader
         return values.ToArray();
     }
 
+    /// <summary>读取整张数值矩阵（跳过首行表头），供对话框与出图工具使用。</summary>
+    public static (string[] Header, double[,] Data) LoadMatrix(string path)
+    {
+        using var r = new StreamReader(path);
+        var header = (r.ReadLine() ?? throw new InvalidDataException("CSV 为空")).Split(',');
+
+        var rows = new List<double[]>(800_000);
+        while (r.ReadLine() is { } line)
+        {
+            var parts = line.Split(',');
+            var row = new double[parts.Length];
+            bool ok = true;
+            for (int c = 0; c < parts.Length; c++)
+            {
+                if (!double.TryParse(parts[c], NumberStyles.Float, CultureInfo.InvariantCulture, out row[c]))
+                { ok = false; break; }
+            }
+            if (ok) rows.Add(row);
+        }
+
+        int cols = rows.Count == 0 ? 0 : rows[0].Length;
+        var data = new double[rows.Count, cols];
+        for (int i = 0; i < rows.Count; i++)
+            for (int c = 0; c < cols && c < rows[i].Length; c++)
+                data[i, c] = rows[i][c];
+        return (header, data);
+    }
+
     /// <summary>加载多列数值，返回 data[channel, sample]。</summary>
     public static double[,] LoadColumns(string path, params string[] columnNames)
     {
