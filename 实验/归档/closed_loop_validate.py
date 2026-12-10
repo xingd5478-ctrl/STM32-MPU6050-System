@@ -19,10 +19,15 @@ ACCEL_SCALE, GYRO_SCALE = 16384.0, 131.0
 DT = 0.01  # 100Hz
 PID = (2.0, 0.0, 0.5)  # Kp, Ki, Kd
 
+# B/C use cleaned per-axis Allan values (2026-10-06).
+# Pitch channel driven by gyro Y (GY): R=2.857e-7, Q=6.577e-8
+# Roll  channel driven by gyro X (GX): R=3.511e-7, Q=1.597e-7
 PARAM_SETS = {
     "A_Empirical":  {"R": 0.1,    "Q": 0.001},
-    "B_AllanOpt":   {"R": 1.01e-4, "Q": 1.11e-4},
-    "C_Adaptive":   {"R": 1.01e-4, "Q_base": 1.11e-4, "beta_max": 10},
+    "B_AllanOpt":   {"R_pitch": 2.857e-7, "Q_pitch": 6.577e-8,
+                     "R_roll":  3.511e-7, "Q_roll":  1.597e-7},
+    "C_Adaptive":   {"R_pitch": 2.857e-7, "Q_pitch": 6.577e-8,
+                     "R_roll":  3.511e-7, "Q_roll":  1.597e-7, "beta_max": 10},
 }
 LABELS = {"A_Empirical": "A:Empirical", "B_AllanOpt": "B:Allan-Opt", "C_Adaptive": "C:Adaptive"}
 COLORS = {"A_Empirical": "#e74c3c", "B_AllanOpt": "#2ecc71", "C_Adaptive": "#3498db"}
@@ -133,12 +138,18 @@ def analyze(data, out_dir):
 
     # Filter
     for name, p in PARAM_SETS.items():
-        if name == "C_Adaptive":
-            kf_p = AdaptiveGyroKF(p["R"], p["Q_base"], p["beta_max"])
-            kf_r = AdaptiveGyroKF(p["R"], p["Q_base"], p["beta_max"])
+        if name == "A_Empirical":
+            Rp, Qp = p["R"], p["Q"]
+            Rr, Qr = p["R"], p["Q"]
         else:
-            kf_p = GyroKF(p["R"], p["Q"])
-            kf_r = GyroKF(p["R"], p["Q"])
+            Rp, Qp = p["R_pitch"], p["Q_pitch"]
+            Rr, Qr = p["R_roll"], p["Q_roll"]
+        if name == "C_Adaptive":
+            kf_p = AdaptiveGyroKF(Rp, Qp, p["beta_max"])
+            kf_r = AdaptiveGyroKF(Rr, Qr, p["beta_max"])
+        else:
+            kf_p = GyroKF(Rp, Qp)
+            kf_r = GyroKF(Rr, Qr)
         pe = np.zeros(n); re = np.zeros(n)
         for i in range(1, n):
             if name == "C_Adaptive":

@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<System>
+  <P Name="Location">[29, 0, 1010, 751]</P>
+  <P Name="Open">on</P>
+  <P Name="ReportName">simulink-default.rpt</P>
+  <P Name="SIDHighWatermark">12</P>
+  <Block BlockType="SubSystem" Name="DH_FK" SID="8">
+    <PortCounts in="1" out="3"/>
+    <P Name="Position">[250, 80, 330, 220]</P>
+    <P Name="ZOrder">8</P>
+    <P Name="LibrarySourceProduct" Ref="bdmxdata:LibrarySourceProduct_8"/>
+    <P Name="ErrorFcn">Stateflow.Translate.translate</P>
+    <P Name="PermitHierarchicalResolution">ExplicitOnly</P>
+    <P Name="TreatAsAtomicUnit">on</P>
+    <P Name="SFBlockType">MATLAB Function</P>
+    <P Name="ContentPreviewEnabled">on</P>
+    <System Ref="system_8"/>
+  </Block>
+  <Block BlockType="Display" Name="Display_X" SID="9">
+    <PortCounts in="1"/>
+    <P Name="Position">[430, 59, 510, 81]</P>
+    <P Name="ZOrder">9</P>
+    <P Name="Decimation">1</P>
+  </Block>
+  <Block BlockType="Display" Name="Display_Y" SID="10">
+    <PortCounts in="1"/>
+    <P Name="Position">[430, 104, 510, 126]</P>
+    <P Name="ZOrder">10</P>
+    <P Name="Decimation">1</P>
+  </Block>
+  <Block BlockType="Display" Name="Display_Z" SID="11">
+    <PortCounts in="1"/>
+    <P Name="Position">[430, 149, 510, 171]</P>
+    <P Name="ZOrder">11</P>
+    <P Name="Decimation">1</P>
+  </Block>
+  <Block BlockType="Mux" Name="Mux6" SID="7">
+    <PortCounts in="6" out="1"/>
+    <P Name="Position">[140, 64, 160, 236]</P>
+    <P Name="ZOrder">7</P>
+    <P Name="Inputs">6</P>
+    <P Name="DisplayOption">bar</P>
+  </Block>
+  <Block BlockType="Constant" Name="theta1" SID="1">
+    <P Name="Position">[30, 29, 90, 51]</P>
+    <P Name="ZOrder">1</P>
+    <P Name="Value">0</P>
+  </Block>
+  <Block BlockType="Constant" Name="theta2" SID="2">
+    <P Name="Position">[30, 74, 90, 96]</P>
+    <P Name="ZOrder">2</P>
+    <P Name="Value">0</P>
+  </Block>
+  <Block BlockType="Constant" Name="theta3" SID="3">
+    <P Name="Position">[30, 119, 90, 141]</P>
+    <P Name="ZOrder">3</P>
+    <P Name="Value">0</P>
+  </Block>
+  <Block BlockType="Constant" Name="theta4" SID="4">
+    <P Name="Position">[30, 164, 90, 186]</P>
+    <P Name="ZOrder">4</P>
+    <P Name="Value">0</P>
+  </Block>
+  <Block BlockType="Constant" Name="theta5" SID="5">
+    <P Name="Position">[30, 209, 90, 231]</P>
+    <P Name="ZOrder">5</P>
+    <P Name="Value">0</P>
+  </Block>
+  <Block BlockType="Constant" Name="theta6" SID="6">
+    <P Name="Position">[30, 254, 90, 276]</P>
+    <P Name="ZOrder">6</P>
+    <P Name="Value">0</P>
+  </Block>
+  <Line>
+    <P Name="ZOrder">1</P>
+    <P Name="Src">1#out:1</P>
+    <P Name="Dst">7#in:1</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">2</P>
+    <P Name="Src">2#out:1</P>
+    <P Name="Dst">7#in:2</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">3</P>
+    <P Name="Src">3#out:1</P>
+    <P Name="Dst">7#in:3</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">4</P>
+    <P Name="Src">4#out:1</P>
+    <P Name="Dst">7#in:4</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">5</P>
+    <P Name="Src">5#out:1</P>
+    <P Name="Dst">7#in:5</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">6</P>
+    <P Name="Src">6#out:1</P>
+    <P Name="Dst">7#in:6</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">7</P>
+    <P Name="Src">7#out:1</P>
+    <P Name="Dst">8#in:1</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">8</P>
+    <P Name="Src">8#out:1</P>
+    <P Name="Dst">9#in:1</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">9</P>
+    <P Name="Src">8#out:2</P>
+    <P Name="Dst">10#in:1</P>
+  </Line>
+  <Line>
+    <P Name="ZOrder">10</P>
+    <P Name="Src">8#out:3</P>
+    <P Name="Dst">11#in:1</P>
+  </Line>
+  <Annotation SID="12">
+    <P Name="Name">PUMA560 DH正运动学 — 修改theta1~6看末端XYZ变化</P>
+    <P Name="Position">[180, 8, 428, 23]</P>
+    <P Name="InternalMargins">[0, 0, 0, 0]</P>
+    <P Name="ZOrder">-1</P>
+  </Annotation>
+</System>

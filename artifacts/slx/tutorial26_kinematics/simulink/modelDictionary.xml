@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MF0 version="1.1" defaultPackage="slid" packageUris="http://schema.mathworks.com/mf0/slid/R2023a_20220628">
+  <System type="System" uuid="34a90470-7fe9-44ed-97f3-992bacaa3e86">
+    <Interface type="Interface" uuid="19aade55-3827-4a93-9190-7e151f164735"/>
+  </System>
+</MF0>

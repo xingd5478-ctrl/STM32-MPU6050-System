@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sltp_editor version="1.1" packageUris="http://schema.mathworks.com/mf0/DiagramEditor/R2019a_20181107 http://schema.mathworks.com/mf0/SltpSyntax/R2025a_202406271400">
+  <diagram.editor.model.Diagram type="diagram.editor.model.Diagram" uuid="191d7763-498c-4d57-b699-1ed6fae86ee4">
+    <syntaxElement type="sltp.mm.syntax.Graph" uuid="a3326963-469e-4ca7-a49a-aa4bb310cce3"/>
+    <title>Default</title>
+    <type>graph.Graph</type>
+  </diagram.editor.model.Diagram>
+  <sltp.mm.syntax.Context type="sltp.mm.syntax.Context" uuid="70a1df90-29b0-482f-b020-9c66eaa513d2">
+    <rootGraph type="sltp.mm.syntax.Graph" uuid="a3326963-469e-4ca7-a49a-aa4bb310cce3">
+      <priorityDirection>HighNumberFirst</priorityDirection>
+      <title>Default</title>
+      <diagramElement type="diagram.editor.model.Diagram" uuid="191d7763-498c-4d57-b699-1ed6fae86ee4"/>
+    </rootGraph>
+  </sltp.mm.syntax.Context>
+</sltp_editor>

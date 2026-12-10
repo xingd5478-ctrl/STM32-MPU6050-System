@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sltp_graph version="1.1" packageUris="http://schema.mathworks.com/mf0/sltp_mm/R2025a_202406271200">
+  <sltp.mm.core.Context type="sltp.mm.core.Context" uuid="4883c6ae-42d8-46bf-a681-a809df81a5b5">
+    <defaultBarrierBehavior type="sltp.mm.core.BarrierBehavior" uuid="b9e9937d-e20b-4347-a805-805e323a4a45"/>
+    <defaultEventBehavior type="sltp.mm.core.EventBehavior" uuid="765a9f9e-f06e-4f18-be6a-202fea5f750d"/>
+    <editorState type="sltp.mm.core.EditorState" uuid="d18422ba-cd98-49a6-bb85-89466de12ead">
+      <panelState type="sltp.mm.core.EditorPanelState" uuid="4a9c5029-1203-462d-b757-3fa96e58f4d4"/>
+    </editorState>
+    <rootTask type="sltp.mm.core.Task" uuid="433bd8d2-f293-41d7-8546-4a51d07da74f">
+      <context type="sltp.mm.core.Context" uuid="4883c6ae-42d8-46bf-a681-a809df81a5b5"/>
+      <explicit>false</explicit>
+      <name>Default</name>
+      <priority>-2147483648</priority>
+      <subgraph type="sltp.mm.core.Graph" uuid="1fc588c7-e863-49ff-b9cd-2a006a312204"/>
+    </rootTask>
+  </sltp.mm.core.Context>
+</sltp_graph>

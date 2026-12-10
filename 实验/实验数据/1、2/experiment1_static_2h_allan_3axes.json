@@ -1,0 +1,63 @@
+{
+  "csv": "C:\\Users\\xing2\\Desktop\\STM32-MPU6050-System - \u526f\u672c\\\u5b9e\u9a8c\\\u5b9e\u9a8c\u6570\u636e\\1\u30012\\experiment1_static_2h.csv",
+  "fs_hz": 100.0,
+  "n_samples": 719961,
+  "duration_s": 7199.61,
+  "estimator": "IEEE Std 952 overlapping, m <= N//2",
+  "bi_convention": "min(adev), no 0.664 divisor",
+  "axes": {
+    "GX (Roll)": {
+      "arw_deg_per_sqrt_h": 0.5980607669548856,
+      "arw_fixed_slope_deg_per_sqrt_h": 0.6192165996348806,
+      "arw_fit_slope": -0.3591802909812709,
+      "bi_deg_per_s": 0.0036025677463480104,
+      "bi_tau_s": 20.48,
+      "rrw_deg_per_s_sqrt_h": 0.24254475366036143,
+      "rrw_intercept_deg_per_sqrt_h": 0.14003327881634114,
+      "rrw_fit_slope": 0.1773658766832133,
+      "rrw_n_points": 5,
+      "R_per_axis": 9.935463360296278e-07,
+      "Q_per_axis": 1.6341099313379283e-07,
+      "n_tau": 19,
+      "tau_min_s": 0.01,
+      "tau_max_s": 2621.44
+    },
+    "GY (Pitch)": {
+      "arw_deg_per_sqrt_h": 0.5703059182669246,
+      "arw_fixed_slope_deg_per_sqrt_h": 0.5878538770554225,
+      "arw_fit_slope": -0.37723615220076206,
+      "bi_deg_per_s": 0.0033254674430865916,
+      "bi_tau_s": 20.48,
+      "rrw_deg_per_s_sqrt_h": 0.1593037621754862,
+      "rrw_intercept_deg_per_sqrt_h": 0.09197406997493708,
+      "rrw_fit_slope": 0.1943722415999225,
+      "rrw_n_points": 5,
+      "R_per_axis": 9.034690011396667e-07,
+      "Q_per_axis": 7.049357956462184e-08,
+      "n_tau": 19,
+      "tau_min_s": 0.01,
+      "tau_max_s": 2621.44
+    },
+    "GZ (Yaw)": {
+      "arw_deg_per_sqrt_h": 6.020725782848162,
+      "arw_fixed_slope_deg_per_sqrt_h": 6.083461275447803,
+      "arw_fit_slope": -0.45800856575144394,
+      "bi_deg_per_s": 0.002722715683281078,
+      "bi_tau_s": 2621.44,
+      "rrw_deg_per_s_sqrt_h": 6.31122223358953,
+      "rrw_intercept_deg_per_sqrt_h": 3.6437858554784666,
+      "rrw_fit_slope": -0.37733259257920065,
+      "rrw_n_points": 5,
+      "R_per_axis": 0.00010069205264514615,
+      "Q_per_axis": 0.00011064312800487449,
+      "n_tau": 19,
+      "tau_min_s": 0.01,
+      "tau_max_s": 2621.44
+    }
+  },
+  "published_z_reference": {
+    "ARW_deg_per_sqrt_h": 6.021,
+    "BI_deg_per_s": 0.00272,
+    "RRW_deg_per_s_sqrt_h": 6.311
+  }
+}
