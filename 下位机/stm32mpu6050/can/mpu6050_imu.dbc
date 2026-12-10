@@ -1,0 +1,110 @@
+VERSION "1.0"
+
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	CAT_DEF_
+	CAT_
+	FILTER
+	BA_DEF_DEF_
+	EV_DATA_
+	ENVVAR_DATA_
+	SGTYPE_
+	SGTYPE_VAL_
+	BA_DEF_SGTYPE_
+	BA_SGTYPE_
+	SIG_TYPE_REF_
+	VAL_TABLE_
+	SIG_GROUP_
+	SIG_VALTYPE_
+	SIGTYPE_VALTYPE_
+	BO_TX_BU_
+	BA_DEF_REL_
+	BA_REL_
+	BA_DEF_DEF_REL_
+	BU_SG_REL_
+	BU_EV_REL_
+	BU_BO_REL_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: IMU_NODE ECU_HOST
+
+
+BO_ 384 IMU_ACCEL: 8 IMU_NODE
+ SG_ ACCEL_AX : 0|16@1- (0.00006103515625,0) [-2|2] "g" ECU_HOST
+ SG_ ACCEL_AY : 16|16@1- (0.00006103515625,0) [-2|2] "g" ECU_HOST
+ SG_ ACCEL_AZ : 32|16@1- (0.00006103515625,0) [-2|2] "g" ECU_HOST
+ SG_ ACCEL_ALIVE_CNT : 48|8@1+ (1,0) [0|255] "" ECU_HOST
+ SG_ ACCEL_CRC8 : 56|8@1+ (1,0) [0|255] "" ECU_HOST
+
+BO_ 385 IMU_GYRO: 8 IMU_NODE
+ SG_ GYRO_GX : 0|16@1- (0.1,0) [-250|250] "deg/s" ECU_HOST
+ SG_ GYRO_GY : 16|16@1- (0.1,0) [-250|250] "deg/s" ECU_HOST
+ SG_ GYRO_GZ : 32|16@1- (0.1,0) [-250|250] "deg/s" ECU_HOST
+ SG_ GYRO_ALIVE_CNT : 48|8@1+ (1,0) [0|255] "" ECU_HOST
+ SG_ GYRO_CRC8 : 56|8@1+ (1,0) [0|255] "" ECU_HOST
+
+BO_ 386 IMU_YAW: 8 IMU_NODE
+ SG_ YAW : 0|16@1- (0.1,0) [0|360] "deg" ECU_HOST
+ SG_ GYRO_YAW : 16|16@1- (0.1,0) [0|360] "deg" ECU_HOST
+ SG_ MAG_HEADING : 32|16@1- (0.1,0) [0|360] "deg" ECU_HOST
+ SG_ YAW_ALIVE_CNT : 48|8@1+ (1,0) [0|255] "" ECU_HOST
+ SG_ YAW_CRC8 : 56|8@1+ (1,0) [0|255] "" ECU_HOST
+
+BO_ 387 IMU_STATUS: 8 IMU_NODE
+ SG_ KF_GAIN : 0|16@1+ (0.001,0) [0|1] "" ECU_HOST
+ SG_ YAW_FLAGS : 16|8@1+ (1,0) [0|3] "" ECU_HOST
+ SG_ STATUS_RSVD : 24|24@1+ (1,0) [0|16777215] "" ECU_HOST
+ SG_ STATUS_ALIVE_CNT : 48|8@1+ (1,0) [0|255] "" ECU_HOST
+ SG_ STATUS_CRC8 : 56|8@1+ (1,0) [0|255] "" ECU_HOST
+
+
+VAL_ 387 YAW_FLAGS 0 "KF_IDLE_MAG_INVALID" 1 "KF_UPDATED_MAG_INVALID" 2 "KF_IDLE_MAG_VALID" 3 "KF_UPDATED_MAG_VALID" ;
+
+
+CM_ "MPU6050 IMU CAN output: CAN1 @ 500 kbit/s, standard 11-bit IDs, 100 Hz, 8-byte payloads, Intel (little-endian) byte order.";
+CM_ "Frame tail convention: byte 6 = alive_counter (uint8, 0..255 wrap, independent per CAN ID), byte 7 = crc8.";
+CM_ "crc8 = CRC-8/SAE-J1850: poly=0x1D, init=0xFF, xorout=0xFF, refin=false, refout=false, computed over byte0..byte6 (7 bytes).";
+CM_ "crc8 check value: crc8 of the ASCII string 123456789 equals 0x4B. Reference implementation: Core/Src/bsp_can.c (static can_crc8) and tools/can_replay.py (crc8).";
+CM_ "Why four frames instead of three: 6 data bytes per frame are left after alive_counter+crc8, so 0x182 can hold yaw/gyro_yaw/mag_heading only; kf_gain and flags moved to 0x183.";
+CM_ BO_ 384 "Acceleration. Raw MPU6050 LSB at +/-2g full scale (16384 LSB/g), transmitted unchanged; DBC factor converts to g.";
+CM_ BO_ 385 "Angular rate. Fixed point 0.1 deg/s: raw_lsb * 10 / 131 with integer truncation toward zero (131 LSB = 1.0 deg/s at +/-250 deg/s full scale).";
+CM_ BO_ 386 "Yaw group: Kalman fused yaw, pure gyro integrated yaw, magnetometer heading. All fixed point 0.1 deg, range 0..360 deg.";
+CM_ BO_ 387 "Kalman filter status: gain, validity flags, reserved bytes. Flags share the frame with kf_gain because 0x182 has no free byte left.";
+CM_ SG_ 384 ACCEL_AX "X axis acceleration, int16, 1 LSB = 1/16384 g = 0.00006103515625 g.";
+CM_ SG_ 384 ACCEL_AY "Y axis acceleration, int16, 1 LSB = 1/16384 g.";
+CM_ SG_ 384 ACCEL_AZ "Z axis acceleration, int16, 1 LSB = 1/16384 g.";
+CM_ SG_ 384 ACCEL_ALIVE_CNT "Rolling frame counter, increments by 1 per transmitted frame, wraps 255->0. A jump != 1 means lost frames.";
+CM_ SG_ 384 ACCEL_CRC8 "CRC-8/SAE-J1850 over byte0..byte6 (poly 0x1D, init 0xFF, xorout 0xFF).";
+CM_ SG_ 385 GYRO_GX "X axis angular rate, int16 fixed point 0.1 deg/s (raw_lsb * 10 / 131).";
+CM_ SG_ 385 GYRO_GY "Y axis angular rate, int16 fixed point 0.1 deg/s.";
+CM_ SG_ 385 GYRO_GZ "Z axis angular rate, int16 fixed point 0.1 deg/s.";
+CM_ SG_ 385 GYRO_ALIVE_CNT "Rolling frame counter for 0x181, independent from other IDs.";
+CM_ SG_ 385 GYRO_CRC8 "CRC-8/SAE-J1850 over byte0..byte6.";
+CM_ SG_ 386 YAW "Kalman fused yaw angle, int16 fixed point 0.1 deg, normalized to 0..360 deg.";
+CM_ SG_ 386 GYRO_YAW "Pure gyro integrated yaw angle (baseline for comparison), 0.1 deg.";
+CM_ SG_ 386 MAG_HEADING "Magnetometer heading before fusion, 0.1 deg.";
+CM_ SG_ 386 YAW_ALIVE_CNT "Rolling frame counter for 0x182, independent from other IDs.";
+CM_ SG_ 386 YAW_CRC8 "CRC-8/SAE-J1850 over byte0..byte6.";
+CM_ SG_ 387 KF_GAIN "Kalman gain K = P/(P+R), uint16 x1000, i.e. 0..1000 maps to 0.000..1.000.";
+CM_ SG_ 387 YAW_FLAGS "bit0 = kf_updated (magnetometer updated the filter this cycle), bit1 = mag_valid (magnetometer reading non-zero).";
+CM_ SG_ 387 STATUS_RSVD "Reserved for future use, firmware writes 0, receivers shall ignore.";
+CM_ SG_ 387 STATUS_ALIVE_CNT "Rolling frame counter for 0x183, independent from other IDs.";
+CM_ SG_ 387 STATUS_CRC8 "CRC-8/SAE-J1850 over byte0..byte6.";
+
+
+BA_DEF_  "BusType" STRING ;
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 10000;
+BA_DEF_DEF_  "BusType" "CAN";
+BA_DEF_DEF_  "GenMsgCycleTime" 100;
+BA_ "BusType" "CAN";
+BA_ "GenMsgCycleTime" BO_ 384 100;
+BA_ "GenMsgCycleTime" BO_ 385 100;
+BA_ "GenMsgCycleTime" BO_ 386 100;
+BA_ "GenMsgCycleTime" BO_ 387 100;

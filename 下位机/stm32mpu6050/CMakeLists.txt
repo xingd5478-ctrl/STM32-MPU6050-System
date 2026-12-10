@@ -7,7 +7,7 @@ set(CMAKE_C_EXTENSIONS ON)
 
 # 构建类型
 if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE "Debug")
+    set(CMAKE_BUILD_TYPE "MinSizeRel")
 endif()
 
 # 选项: 使用 Bootloader (应用偏移到 0x2000)
@@ -18,7 +18,7 @@ option(TEST_DUMMY_DATA "Generate dummy sensor data instead of reading MPU6050" O
 
 # 项目名称
 set(CMAKE_PROJECT_NAME stm32mpu6050)
-project(${CMAKE_PROJECT_NAME})
+project(${CMAKE_PROJECT_NAME} LANGUAGES C)
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
 # 启用 C 和 ASM 语言
@@ -50,11 +50,19 @@ list(APPEND FREERTOS_SRC ${FREERTOS_HEAP_SRC})
 # =============================================
 set(APP_SRC
     Core/Src/bsp_mpu6050.c
+    Core/Src/bsp_can.c
+    Core/Src/bsp_qmc5883l.c
+    Core/Src/kalman_yaw.c
     Core/Src/data_protocol.c
     Core/Src/flash_config.c
     Core/Src/system_config.c
+    Core/Src/lstm_inference.c
+    Core/Src/lstm_test.c
     Core/Src/cli_shell.c
     Core/Src/task_watchdog.c
+    Core/Src/control_task.c
+    Core/Src/motor_control.c
+    Core/Src/sensor_fusion.c
     Core/Src/tasks/app_tasks.c
     Core/Src/tasks/freertos_vector.c
 )

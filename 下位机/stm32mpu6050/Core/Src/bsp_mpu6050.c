@@ -76,6 +76,10 @@ HAL_StatusTypeDef MPU6050_Init(MPU6050_Handle_t *dev)
     /* ---- 8. 配置时钟源为陀螺仪X轴PLL（精度最高） ---- */
     write_reg(dev, MPU6050_PWR_MGMT_1, 0x01);
 
+    /* ---- 9. 使能 I2C 旁路模式 (GY-87 等集成模块的磁力计需要) ---- */
+    write_reg(dev, 0x37, 0x02);  /* INT_PIN_CFG: BYPASS_EN=1 */
+    HAL_Delay(5);
+
     return HAL_OK;
 }
 

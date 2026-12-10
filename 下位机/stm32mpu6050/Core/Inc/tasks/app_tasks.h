@@ -6,6 +6,8 @@
 #include "queue.h"
 #include "semphr.h"
 #include "bsp_mpu6050.h"
+#include "bsp_qmc5883l.h"
+#include "kalman_yaw.h"
 #include "system_config.h"
 #include "board_config.h"
 #include "control_task.h"
@@ -28,8 +30,20 @@
 typedef struct {
     int16_t ax, ay, az;
     int16_t gx, gy, gz;
+    int16_t mx, my, mz;        /* 磁力计原始值 */
     uint32_t timestamp_ms;
 } RawSensorData_t;
+
+/* 卡尔曼滤波偏航角输出 (全局共享, Control任务写入, Comm任务读取发送) */
+typedef struct {
+    float kalman_yaw;           /* KF偏航角估计 */
+    float gyro_yaw;             /* 纯陀螺积分偏航角 */
+    float mag_heading;          /* 磁力计航向角 */
+    float current_Q;            /* 当前Q值 */
+    float current_q_mult;       /* Q放大倍数 */
+    float kf_gain;              /* 卡尔曼增益 */
+    uint8_t kf_updated;         /* 本周期磁力计是否更新了KF */
+} KFYawState_t;
 
 /* ========== 队列句柄 (全局, 所有任务可访问) ========== */
 extern QueueHandle_t g_rawDataQ;      /* Acquire → Comm: sensor data for telemetry TX */
@@ -39,6 +53,8 @@ extern QueueHandle_t g_sensorDataQ;   /* Acquire → Control: sensor data for fu
 extern I2C_HandleTypeDef hi2c1;
 extern UART_HandleTypeDef huart1;
 extern MPU6050_Handle_t g_mpu_dev;
+extern QMC5883L_Handle_t g_mag_dev;     /* 磁力计句柄 */
+extern KFYawState_t g_kf_yaw_state;     /* KF偏航角状态 (用于遥测) */
 
 /* ========== 任务句柄 (用于监控) ========== */
 extern TaskHandle_t g_h_acquire;

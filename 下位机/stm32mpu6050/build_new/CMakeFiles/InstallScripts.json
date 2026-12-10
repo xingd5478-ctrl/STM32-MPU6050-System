@@ -1,8 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"C:/Users/xing2/Desktop/STM32-MPU6050-System - \u526f\u672c/\u4e0b\u4f4d\u673a/stm32mpu6050/build_new/cmake_install.cmake",
-		"C:/Users/xing2/Desktop/STM32-MPU6050-System - \u526f\u672c/\u4e0b\u4f4d\u673a/stm32mpu6050/build_new/cmake/stm32cubemx/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

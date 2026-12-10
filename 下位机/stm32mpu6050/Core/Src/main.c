@@ -1,7 +1,11 @@
 #include "main.h"
 #include "bsp_mpu6050.h"
+#include "bsp_qmc5883l.h"
+#include "bsp_can.h"
+#include "kalman_yaw.h"
 #include "data_protocol.h"
 #include "tasks/app_tasks.h"
+#include "lstm_test.h"
 #include <stdio.h>
 #include <math.h>
 
@@ -33,6 +37,7 @@ int main(void)
 
     MX_GPIO_Init();
     MX_I2C1_Init();
+    BSP_CAN_Init();          /* CAN1 输出 (PB8/PB9, 500 kbit/s)；失败不影响主流程 */
     MX_TIM2_Init();
     MX_USART1_UART_Init();
 
@@ -66,6 +71,22 @@ int main(void)
         HAL_UART_Transmit(&huart1, msg, sizeof(msg)-1, 100);
     }
 
+    /* ---- 初始化 QMC5883L 磁力计 ---- */
+    {
+        g_mag_dev.i2c = &hi2c1;
+        /* HMC5883L/QMC5883L 自动检测, 无需手动设置 ODR/Range/OSR */
+
+        if (Mag_AutoDetect(&g_mag_dev) != HAL_OK) {
+            uint8_t msg2[] = "[WARN] Mag not found (HMC@0x1E, QMC@0x0D)\r\n";
+            HAL_UART_Transmit(&huart1, msg2, sizeof(msg2)-1, 100);
+        } else {
+            uint8_t msgbuf[64];
+            int len = sprintf((char*)msgbuf, "[INFO] Mag=%s (0x%02X) OK\r\n",
+                              Mag_ChipName(&g_mag_dev), g_mag_dev.address >> 1);
+            HAL_UART_Transmit(&huart1, msgbuf, len, 100);
+        }
+    }
+
     /* ---- 独立看门狗: 超时约1秒 (LSI 40kHz / 64 * 625 ≈ 1s) ---- */
     {
         __HAL_RCC_LSI_ENABLE();
@@ -79,6 +100,9 @@ int main(void)
 #ifdef SELF_TEST
     run_self_test();
 #endif
+
+    /* ---- LSTM 推理延迟基准测试 (跑完可删除) ---- */
+    lstm_benchmark_run();
 
     /* ---- 创建 FreeRTOS 任务和队列 ---- */
     AppTasks_Init();

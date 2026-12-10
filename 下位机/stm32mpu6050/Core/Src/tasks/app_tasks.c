@@ -1,6 +1,7 @@
 #include "tasks/app_tasks.h"
 #include "cli_shell.h"
 #include "data_protocol.h"
+#include "bsp_can.h"
 #include "task_watchdog.h"
 #include "motor_control.h"
 #include <stdio.h>
@@ -256,7 +257,7 @@ void Task_Acquire(void *param)
         TaskWDT_CheckIn(g_wdt_acq);
         iwdg_refresh();
 
-        RawSensorData_t raw;
+        RawSensorData_t raw = {0};
         raw.timestamp_ms = xTaskGetTickCount();
 
         uint32_t t_start = DWT_Get();
@@ -286,6 +287,9 @@ void Task_Acquire(void *param)
             continue;
         }
     #endif
+
+        /* Read magnetometer (non-blocking, best-effort) */
+        QMC5883L_ReadMagCalibrated(&g_mag_dev, &raw.mx, &raw.my, &raw.mz);
 
         if (xQueueSend(g_rawDataQ, &raw, 0) != pdPASS) {
             g_sys_status.dropped_frames++;
@@ -352,13 +356,13 @@ void Task_Comm(void *param)
 
         uint32_t t_start_c = DWT_Get();
 
-        memset(tx_buf, 0, 32);
+        memset(tx_buf, 0, 40);
         tx_buf[0]  = 0xBA;
         tx_buf[1]  = 0xDD;
         static uint8_t tlm_seq = 0;
         tx_buf[2]  = tlm_seq++;
 
-        int16_t yaw_d10    = (int16_t)(g_ctrl_state.current_yaw * 10.0f);
+        int16_t yaw_d10    = (int16_t)(g_kf_yaw_state.kalman_yaw * 10.0f);
         int16_t tyaw_d10   = (int16_t)(g_ctrl_state.target_yaw * 10.0f);
         int16_t motor_l    = g_ctrl_state.motor_left_pwm;
         int16_t motor_r    = g_ctrl_state.motor_right_pwm;
@@ -383,17 +387,48 @@ void Task_Comm(void *param)
 
         tx_buf[28] = (uint8_t)(g_ctrl_state.missed_cycles > 255 ? 255 : g_ctrl_state.missed_cycles);
 
-        uint16_t crc = crc16(tx_buf, 30);
-        memcpy(&tx_buf[30], &crc, 2);
+        /* Extended KF + magnetometer fields (telemetry v0x01) */
+        tx_buf[29] = 0x01;
+        int16_t gyro_yaw_d10 = (int16_t)(g_kf_yaw_state.gyro_yaw * 10.0f);
+        int16_t mag_head_d10 = (int16_t)(g_kf_yaw_state.mag_heading * 10.0f);
+        uint16_t kf_gain_u16 = (uint16_t)(g_kf_yaw_state.kf_gain * 1000.0f);
+        memcpy(&tx_buf[30], &gyro_yaw_d10, 2);
+        memcpy(&tx_buf[32], &mag_head_d10, 2);
+        memcpy(&tx_buf[34], &kf_gain_u16,  2);
+        tx_buf[36] = g_kf_yaw_state.kf_updated;
+        tx_buf[37] = (uint8_t)(g_kf_yaw_state.current_q_mult * 10.0f);  /* q_mult*10 */
+
+        uint16_t crc = crc16(tx_buf, 38);
+        memcpy(&tx_buf[38], &crc, 2);
 
         if (xSemaphoreTake(g_uart_tx_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-            HAL_UART_Transmit(&CONSOLE_UART, tx_buf, 32, 100);
+            HAL_UART_Transmit(&CONSOLE_UART, tx_buf, 40, 100);
             xSemaphoreGive(g_uart_tx_mutex);
             g_link_stats.frames_sent++;
             g_link_stats.link_status = 1;
         } else {
             g_sys_status.comm_errors++;
         }
+
+        /* ---- CAN 输出 (0x180~0x183, 与 can/mpu6050_imu.dbc 一一对应) ----
+         * 放在 UART 发送之后、且不占用 uart_tx_mutex: CAN 与串口是两条独立链路.
+         * 邮箱满时 BSP_CAN_Send 最多等 1 ms 就返回, 不会拖垮 100 Hz 节拍. */
+        if (BSP_CAN_IsReady()) {
+            uint8_t mag_valid = (raw.mx != 0 || raw.my != 0) ? 1u : 0u;
+            uint8_t can_flags = (uint8_t)((g_kf_yaw_state.kf_updated ?
+                                           BSP_CAN_STATUS_FLAG_KF_UPDATED : 0u) |
+                                          (mag_valid ?
+                                           BSP_CAN_STATUS_FLAG_MAG_VALID : 0u));
+
+            (void)BSP_CAN_SendAccelFrame(raw.ax, raw.ay, raw.az);
+            (void)BSP_CAN_SendGyroFrame(raw.gx, raw.gy, raw.gz);
+            (void)BSP_CAN_SendYawFrame(g_kf_yaw_state.kalman_yaw,
+                                       g_kf_yaw_state.gyro_yaw,
+                                       g_kf_yaw_state.mag_heading,
+                                       g_kf_yaw_state.kf_gain,
+                                       can_flags);
+        }
+
         t_com_meas = DWT_ToUS(DWT_Get() - t_start_c);
     }
 }

@@ -1,6 +1,8 @@
 #include "control_task.h"
 #include "tasks/app_tasks.h"
 #include "bsp_mpu6050.h"
+#include "bsp_qmc5883l.h"
+#include "kalman_yaw.h"
 #include "data_protocol.h"
 #include <math.h>
 
@@ -13,8 +15,23 @@ FusionState g_fusion_state = {0};
 float       g_fusion_q[4]  = {1.0f, 0.0f, 0.0f, 0.0f};
 float       g_fusion_euler[3] = {0.0f, 0.0f, 0.0f};
 
+// --- Magnetometer device handle ---
+QMC5883L_Handle_t g_mag_dev = {0};
+
+// --- Kalman filter yaw state (for telemetry) ---
+KFYawState_t g_kf_yaw_state = {0};
+
+// --- Kalman filter handle ---
+static KalmanYaw_t s_kf_yaw;
+
+// --- Pure gyro integration yaw (for comparison) ---
+static float s_gyro_yaw = 0.0f;
+
 // --- Timestamp for control dt calculation ---
 static uint32_t s_last_ctrl_tick = 0;
+
+// --- KF initialization flag ---
+static uint8_t s_kf_initialized = 0;
 
 void Control_Init(void)
 {
@@ -150,7 +167,69 @@ void Task_Control(void *param)
                 &g_fusion_euler[0], &g_fusion_euler[1], &g_fusion_euler[2]);
         }
 
-        g_ctrl_state.current_yaw = g_fusion_euler[2];
+        // --- Use magnetometer data from Acquire task (synchronized with IMU) ---
+        int16_t mx = raw.mx, my = raw.my, mz = raw.mz;
+        /* Check if magnetometer data is valid (non-zero reading) */
+        int mag_valid = (mx != 0 || my != 0) ? 1 : 0;
+
+        // --- Compute magnetometer heading ---
+        float mag_heading = 0.0f;
+        if (mag_valid) {
+            mag_heading = QMC5883L_ComputeHeading(mx, my);
+        }
+
+        // --- Compute gyro Z angular rate in deg/s ---
+        float gyro_z_dps = (float)raw.gz / g_mpu_dev.gyro_lsb_per_dps;
+
+        // --- Pure gyro integration yaw (for comparison / A/B/C/D baseline) ---
+        s_gyro_yaw += gyro_z_dps * dt;
+        while (s_gyro_yaw > 360.0f)  s_gyro_yaw -= 360.0f;
+        while (s_gyro_yaw < 0.0f)    s_gyro_yaw += 360.0f;
+
+        // --- Initialize KF on first valid magnetometer reading ---
+        if (!s_kf_initialized && mag_valid) {
+            /* 参数组选择 (切换注释即可):
+             *   A 组: R=0.1f,        Q=0.001f,      beta=1 (无自适应)
+             *   B 组: R=1.01e-4f,    Q=1.11e-4f,    beta=1
+             *   C 组: R=1.01e-4f,    Q=1.11e-4f,    beta=10
+             */
+            float R = 1.01e-4f;       /* Allan 优化值 */
+            float Q_base = 1.11e-4f;  /* Allan 优化值 */
+            float beta_max = 10.0f;   /* 自适应Q上界 */
+
+            KalmanYaw_Init(&s_kf_yaw, R, Q_base, beta_max, dt);
+            KalmanYaw_SetHeading(&s_kf_yaw, mag_heading);
+            s_gyro_yaw = mag_heading;
+            s_kf_initialized = 1;
+        }
+
+        // --- Run Kalman filter step ---
+        float kalman_yaw = 0.0f;
+        if (s_kf_initialized) {
+            /* 加速度幅值用于自适应Q检测 */
+            float accel_lsb = g_mpu_dev.accel_lsb_per_g;
+            float ax_g = (float)raw.ax / accel_lsb;
+            float ay_g = (float)raw.ay / accel_lsb;
+            float az_g = (float)raw.az / accel_lsb;
+            float acc_mag = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
+
+            kalman_yaw = KalmanYaw_Step(&s_kf_yaw, gyro_z_dps,
+                                        mag_heading, mag_valid, acc_mag);
+        } else {
+            kalman_yaw = s_gyro_yaw;
+        }
+
+        // --- Update telemetry state ---
+        g_kf_yaw_state.kalman_yaw = kalman_yaw;
+        g_kf_yaw_state.gyro_yaw = s_gyro_yaw;
+        g_kf_yaw_state.mag_heading = mag_heading;
+        g_kf_yaw_state.current_Q = s_kf_yaw.Q;
+        g_kf_yaw_state.current_q_mult = s_kf_yaw.current_q_mult;
+        g_kf_yaw_state.kf_gain = s_kf_yaw.P / (s_kf_yaw.P + s_kf_yaw.R);
+        g_kf_yaw_state.kf_updated = (mag_valid && s_kf_initialized) ? 1 : 0;
+
+        // --- Use KF yaw for PID control (was: gyro_yaw from Madgwick) ---
+        g_ctrl_state.current_yaw = kalman_yaw;
 
         // --- Heading PID control ---
         if (g_ctrl_state.heading_mode) {

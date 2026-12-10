@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c ' *)",
+      "Bash(python gen_schematic_dxf.py)",
+      "WebSearch",
+      "WebFetch(domain:www.chinesestandard.net)",
+      "WebFetch(domain:www.nenup.com)",
+      "Bash(rm -f _tb1.png _tb3.png _full1.png _full4.png _n3.png _n4.png _m4.png _bot1.png _bot2.png _bot3.png _bot4.png)",
+      "WebFetch(domain:www.elecfans.com)",
+      "WebFetch(domain:en.vfe.ac.cn)",
+      "WebFetch(domain:book.qq.com)",
+      "Bash(rm -f _m4.png)",
+      "Bash(python 合并原理图PDF.py)",
+      "Bash(python -)",
+      "Bash(PYTHONIOENCODING=utf-8 python -)",
+      "Bash(python -c \"import docx; print\\('python-docx', docx.__version__ if hasattr\\(docx,'__version__'\\) else 'ok'\\)\")",
+      "Bash(python /tmp/inspect_docx.py)",
+      "Bash(cat)",
+      "Bash(python /tmp/diff_report.py)",
+      "Read(//tmp/**)"
+    ]
+  }
+}
