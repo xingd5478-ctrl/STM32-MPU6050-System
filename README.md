@@ -1,144 +1,127 @@
-<p align="center">
-  <img src="https://img.shields.io/badge/Platform-STM32F103-03234B?style=flat&logo=stmicroelectronics&logoColor=white" alt="STM32">
-  <img src="https://img.shields.io/badge/RTOS-FreeRTOS-4CAF50?style=flat" alt="FreeRTOS">
-  <img src="https://img.shields.io/badge/IMU-MPU6050-2196F3?style=flat" alt="MPU6050">
-  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=flat&logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/MATLAB-R2020a+-0076A8?style=flat" alt="MATLAB">
-  <img src="https://img.shields.io/badge/Status-110_Experiments-success?style=flat" alt="Experiments">
-</p>
+# STM32 九轴惯性系统 · MEMS 标定与多源融合
 
-<h1 align="center">基于 Allan 方差的 MEMS 陀螺仪噪声建模<br>与自适应卡尔曼滤波</h1>
+STM32F103C8T6 + MPU6050 + QMC5883L/HMC5883L 的九轴姿态系统。
+从传感器选型、PCB、FreeRTOS 固件、自定义帧协议，到 Allan 方差标定、
+有界自适应卡尔曼滤波，再一路接到 ROS2 与 CAN 总线。
 
-<p align="center"><strong>从传感器噪声建模 → 卡尔曼滤波参数优化 → 移动机器人实验验证</strong><br>
-邢栋 · 天津中德应用技术大学 机械工程学院 · 2026</p>
+> 关键词：MEMS 惯性器件 / Allan 方差 / 自适应卡尔曼 / 多源融合 / ROS2 / CAN
 
 ---
 
-## 项目概述
+## 三个数字
 
-本项目针对 MEMS 陀螺仪（MPU6050）在实际机器人应用中"参数怎么设"这一核心工程问题，建立了一条完整的技术链路：
-
-```
-Allan 方差噪声建模 → R/Q 参数映射 → 自适应策略设计 → 110 次实物实验 → 工程准则
-```
-
-**核心发现**：传统方法中 R/Q 比值从 100 被 Allan 方差校正为 **0.91**（理论误差仅 9.9%），自适应卡尔曼滤波在 Pitch/Roll 通道上 RMSE 降低 **2.3–2.7×**（p < 0.001）。
+| 指标 | 结果 |
+|---|---|
+| 采集链路 | 100 Hz，单次 72 万帧；真机 60 s 实测 **CRC 错误 0、丢帧 0** |
+| 姿态精度 | 俯仰/横滚 RMSE **1.251°/2.014° → 0.790°/1.191°**（改善 1.58×/1.69×） |
+| EKF 对照 | 同一段真机数据，仅陀螺+加计偏航 RMSE **20.65°**；融合磁力计后 **0.071°**（**291×**） |
 
 ---
 
-## 技术亮点
-
-| 维度 | 成果 |
-|:---|:---|
-| **噪声建模** | 2 小时静态 Allan 方差采集（72 万帧），标定 ARW = 6.02°/√h，RRW = 6.31 (°/s)/√h |
-| **参数映射** | 首次提出 Allan 方差 → Kalman R/Q 的工程映射方法，校正因子 109× |
-| **自适应策略** | 上界约束连续谱系：无上界→发散 / 宽松→退化为观测复制 / 紧上界→稳健 |
-| **实验验证** | 110 次独立实物实验（偏航 90 次 + Pitch/Roll 20 次） |
-| **滤波对比** | 6 种方案同数据 PK：经验默认 / Allan固定 / Allan自适应 / Sage-Husa / IAE / 模糊逻辑 |
-| **闭环仿真** | PID 闭环控制仿真，Allan 优化组控制精度提升 3.2–3.5× |
-
----
-
-## 系统架构
+## 系统链路
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     上位机（Python / MATLAB）              │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐│
-│  │ 实时波形  │  │ 滤波对比  │  │ 频谱分析  │  │ Allan方差 ││
-│  │ PyQt5    │  │ 6方案PK   │  │ FFT/PSD  │  │ 双对数拟合 ││
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘│
-├─────────────────────────────────────────────────────────┤
-│              UART 460800 baud · CRC16 校验              │
-├─────────────────────────────────────────────────────────┤
-│                  下位机（STM32F103C8T6）                   │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐│
-│  │ FreeRTOS  │  │ 100Hz    │  │ 20字节二  │  │ Kalman   ││
-│  │ 多任务调度 │  │ I²C 采集  │  │ 进制帧协议 │  │ 自适应滤波 ││
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘│
-└─────────────────────────────────────────────────────────┘
+MPU6050 ─┐                        ┌─ C# 上位机（63 项测试，主用）
+         ├─ I2C1 (PB6/PB7) ─ STM32F103C8T6 ─┼─ ROS2 (sensor_msgs/Imu → robot_localization)
+QMC5883L ┘   100 kHz            FreeRTOS   └─ CAN1 (PB8/PB9, 500 kbit/s, DBC)
+                                   │
+                        0xBADD 40B 帧 / CRC16 / 100 Hz / 460800 bps
 ```
 
 ---
 
-## 目录结构
+## 目录导航
 
-```
-├── 上位机/
-│   ├── python/          # PyQt5 上位机（实时波形 + 滤波 + FFT）
-│   └── matlab/          # MATLAB 分析工具（Allan 方差 + 蒙特卡洛）
-├── 下位机/
-│   ├── stm32mpu6050/    # FreeRTOS + 100Hz I²C 采集固件
-│   ├── arduino/         # Arduino 备选平台
-│   ├── bootloader/      # STM32 串口 Bootloader
-│   └── stm32接线示意图/  # 硬件接线图
-├── 实验/                # 实验脚本 + 标准流程 + 闭环验证
-├── 工具/                # 辅助工具（flash / parse / build）
-└── 文档/                # 技术说明文档
-```
-
----
-
-## 硬件配置
-
-| 组件 | 型号 / 参数 |
-|:---|:---|
-| 主控 | STM32F103C8T6（72 MHz, 64 KB Flash, 20 KB SRAM） |
-| 传感器 | MPU6050（6 轴 IMU, I²C 400 kHz, PB6/PB7） |
-| 通信 | USART1 (PA9/PA10), 460800 baud, 20 字节二进制帧 + CRC16 |
-| 采样率 | 100 Hz（10 ms 定时器中断驱动） |
+| 目录 | 内容 |
+|---|---|
+| `下位机/` | STM32 固件：FreeRTOS 五任务、帧协议、Bootloader、CAN 输出、单元测试 |
+| `下位机/stm32mpu6050/can/` | CAN 报文设计与 DBC（0x180~0x183） |
+| `上位机/` | C# WPF 上位机（主力）、MATLAB、Python 三套 |
+| `ros2_ws/` | ROS2 功能包：遥测帧 → `sensor_msgs/Imu` → EKF 对照实验 |
+| `实验/` | 实验数据、闭环验证、深度分析脚本 |
+| `图纸/` | A3 电气图 4 张（DWG/DXF/PDF/PNG） |
+| `软著/` | 软件著作权申请材料 |
+| `文档/` | 系统说明书、原理、未来展望 |
+| `00-索引/` | 项目总览与目录规范（**从这里开始看**） |
+| `vibe-lab/` | 浏览器端可视化工具集（MIT 开源，独立子项目） |
 
 ---
 
 ## 快速开始
 
-### 1. 烧录下位机
+### 固件（Windows / Linux 均可）
 
 ```bash
 cd 下位机/stm32mpu6050
-cmake -B build -G Ninja
-cmake --build build
-python ../../scripts/flash_stm32.py --port COM16
+cmake --preset Release
+cmake --build --preset Release        # 产物: build/Release/stm32mpu6050.{elf,hex,bin}
 ```
 
-### 2. 运行 Python 上位机
+当前占用：RAM 76%、FLASH 75%（含 CAN 模块）。
+
+### C# 上位机（主力，Windows）
 
 ```bash
-cd 上位机/python
-pip install pyqt5 pyqtgraph numpy scipy pyserial
-python main_window.py --port COM16 --baud 460800
+dotnet build 上位机/csharp/Mpu6050Host.csproj
+dotnet test  上位机/csharp/Mpu6050Host.Tests/Mpu6050Host.Tests.csproj
 ```
 
-### 3. 运行闭环验证
+### ROS2（Linux / WSL）
 
 ```bash
-cd 实验
-python closed_loop_validate.py --port COM16 --duration 35
+cd ~/ros2_ws
+colcon build --packages-select mpu6050_imu --symlink-install
+source install/setup.bash
+ros2 launch mpu6050_imu imu_view.launch.py            # 无硬件也行，用合成信号
+ros2 launch mpu6050_imu imu_view.launch.py source:=serial port:=/dev/ttyUSB0
 ```
 
----
+详见 [ros2_ws/README.md](ros2_ws/README.md)；真机实验记录见
+[ros2_ws/results/ANALYSIS.md](ros2_ws/results/ANALYSIS.md)。
 
-## 实验矩阵
+### CAN（需要外接收发器）
 
-| 实验编号 | 内容 | 数据量 | 核心结论 |
-|:---|:---|:---:|:---|
-| 实验一 | Allan 方差静态采集 | 72 万帧 | Z 轴 ARW=6.02°/√h, RRW=6.31 (°/s)/√h |
-| 实验二 | R/Q 参数映射 | — | R/Q: 100 → 0.91（校正 109×） |
-| 实验三 | 偏航通道控制 | 90 次 | 偏航瓶颈：加速度计无法感知 Z 轴旋转 |
-| 实验四 | Pitch/Roll 验证 | 20 次 | Allan 优化 2.3–2.7× RMSE 提升 |
-| 闭环仿真 | PID 闭环 | 35 s | Allan 优化 3.2–3.5× 控制精度提升 |
+见 [下位机/stm32mpu6050/can/README.md](下位机/stm32mpu6050/can/README.md)。
+PC 侧解码/回放：`python 工具/can_replay.py --selftest`（221 项自检，无需硬件）。
 
 ---
 
-## 关键结论
+## 通信协议（0xBADD，40 字节，小端）
 
-> **"上界约束连续谱系"**：自适应卡尔曼滤波的性能不是"好"或"坏"，而是一个由协方差上界约束控制的**连续谱**。
-> - 无上界 → 滤波器发散
-> - 宽松上界 → 退化为观测复制（无滤波效果）
-> - **紧致上界** → 稳健滤波，最优性能
->
-> 这一发现为工程中"怎么设 R/Q"提供了明确的定量准则。
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0–1 | 2 | 帧头 `0xBA 0xDD` |
+| 2 | 1 | 序号 |
+| 3–4 / 5–6 | 2+2 | 卡尔曼偏航 / 目标偏航（0.1°） |
+| 7–10 | 4 | 左右电机 PWM |
+| 11–22 | 12 | 加速度 / 角速度 原始值（int16） |
+| 23–25 | 3 | 急停 / 方向模式 / 指令回显 |
+| 26–29 | 4 | 采集耗时 / 丢步计数 / 版本 |
+| 30–37 | 8 | 陀螺偏航 / 磁航向 / 卡尔曼增益 / 标志 |
+| 38–39 | 2 | CRC16-CCITT（poly 0x1021, init 0xFFFF） |
+
+Python 侧解析实现：[`ros2_ws/src/mpu6050_imu/mpu6050_imu/protocol.py`](ros2_ws/src/mpu6050_imu/mpu6050_imu/protocol.py)
+（纯标准库，31 个单元测试覆盖半包/粘包/帧头错位/CRC 损坏恢复）。
 
 ---
 
-<p align="center"><sub>本项目为大疆创新实习申请作品附件 · DJI Internship Portfolio</sub></p>
+## 论文与软著
+
+- **期刊论文（第一作者，Submitted）**
+  *When Does Allan-Variance Calibration Help? Observability-Bounded Performance of Adaptive Kalman Filtering for Low-Cost MEMS Gyroscopes.*
+  核心结论：偏航失效源于重力轴不可观测，而非调参失误；给出有界自适应 Q 的闭式安全界。
+- **软件著作权**：申请材料见 `软著/`。
+
+---
+
+## 已知限制
+
+- CAN 模块已完成编译链接与 221 项离线自检，**尚未在真实总线上验证**（缺收发器）。
+- 六面标定与温度漂移补偿**尚未完成**：真机数据显示加速度模长偏高 10.1%、陀螺 X 轴零偏 −4.52 °/s。
+- ROS2 节点的真机链路已验证，但 `colcon build` 与 RViz 仅在 Linux 侧运行。
+
+---
+
+## License
+
+MIT（`vibe-lab/` 子项目同样为 MIT）。

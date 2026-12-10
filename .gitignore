@@ -58,3 +58,23 @@ resume_page_1.txt
 *.csv
 *.mat
 *.png.4og
+
+# Build outputs & deps (added by cleanup)
+build*/
+node_modules/
+_site/
+dist/
+publish/
+
+# 个人求职材料（简历/路线图，含手机号与邮箱，不公开）
+求职规划/
+
+# 大体积归档与竞赛材料（本地保留，不进仓库；总计约 640 MB）
+归档/
+工创/
+软著/软著源代码生成工具/jdk/
+
+# ROS2 实验证据：默认被上面的 *.csv / *.bin 挡住，这里显式放开
+!ros2_ws/results/*.csv
+!ros2_ws/results/*.bin
+
