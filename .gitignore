@@ -74,6 +74,9 @@ publish/
 工创/
 软著/软著源代码生成工具/jdk/
 
+# vibe-lab 有独立仓库与线上站点，主仓不重复跟踪
+vibe-lab/
+
 # ROS2 实验证据：默认被上面的 *.csv / *.bin 挡住，这里显式放开
 !ros2_ws/results/*.csv
 !ros2_ws/results/*.bin

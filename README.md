@@ -43,7 +43,7 @@ QMC5883L ┘   100 kHz            FreeRTOS   └─ CAN1 (PB8/PB9, 500 kbit/s, D
 | `软著/` | 软件著作权申请材料 |
 | `文档/` | 系统说明书、原理、未来展望 |
 | `00-索引/` | 项目总览与目录规范（**从这里开始看**） |
-| `vibe-lab/` | 浏览器端可视化工具集（MIT 开源，独立子项目） |
+| `vibe-lab` | 浏览器端可视化工具集（MIT）—— 独立仓库 [xingd5478-ctrl/vibe-lab](https://github.com/xingd5478-ctrl/vibe-lab)，[在线站点](https://xingd5478-ctrl.github.io/vibe-lab/) |
 
 ---
 
