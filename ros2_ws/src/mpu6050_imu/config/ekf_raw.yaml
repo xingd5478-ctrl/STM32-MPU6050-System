@@ -1,0 +1,39 @@
+# robot_localization EKF —— 「只有陀螺和加计」的配置
+#
+# 融合内容：线加速度 (ax, ay) + 偏航角速度 (vyaw)
+# 不融合：任何姿态角（因为 /imu/data_raw 的 orientation 不可用）
+#
+# 预期结果：偏航角是陀螺积分出来的，必然缓慢漂移。
+# 这不是调参失败，而是「重力轴不可观测」——没有绝对航向基准，
+# 任何滤波器都无法把偏航锚住。这正是论文第 3 节的结论。
+
+ekf_filter_node:
+  ros__parameters:
+    frequency: 50.0
+    sensor_timeout: 0.1
+    two_d_mode: true                # 四轮差速平台，平面运动
+
+    publish_tf: true
+    publish_acceleration: false
+
+    map_frame: map
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+
+    # ---------------- IMU ----------------
+    imu0: imu/data_raw
+    # [ x,  y,  z,
+    #   roll, pitch, yaw,
+    #   vx, vy, vz,
+    #   vroll, vpitch, vyaw,
+    #   ax, ay, az ]
+    imu0_config: [false, false, false,
+                  false, false, false,
+                  false, false, false,
+                  false, false, true,      # 只取偏航角速度
+                  true,  true,  false]     # ax, ay
+    imu0_differential: false
+    imu0_relative: false
+    imu0_queue_size: 20
+    imu0_remove_gravitational_acceleration: false   # 没有姿态，谈不上扣重力
