@@ -1,0 +1,81 @@
+<mxfile host="app.diagrams.net" modified="2026-10-12T00:00:00.000Z" agent="Claude" version="24.0.0">
+  <diagram id="arch-1" name="系统总体架构">
+    <mxGraphModel dx="1200" dy="760" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1000" pageHeight="720" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="L1" value="数据源层&#10;（下位机·硬件）" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#2f6fb0;" vertex="1" parent="1">
+          <mxGeometry x="10" y="50" width="100" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="L2" value="数据链路层" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#c9772a;" vertex="1" parent="1">
+          <mxGeometry x="10" y="205" width="100" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="L3" value="应用层&#10;（上位机·C# WPF）" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#3f8f5b;" vertex="1" parent="1">
+          <mxGeometry x="10" y="350" width="100" height="170" as="geometry" />
+        </mxCell>
+
+        <mxCell id="B1" value="STM32F103C8T6 主控&#10;72 MHz · FreeRTOS" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbe8f6;strokeColor=#2f6fb0;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="130" y="50" width="235" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="B2" value="MPU6050 惯性模块&#10;I²C 100 kHz · 100 Hz 采样" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbe8f6;strokeColor=#2f6fb0;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="382" y="50" width="235" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="B3" value="AT8236 双路电机驱动&#10;四轮差速底盘" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dbe8f6;strokeColor=#2f6fb0;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="635" y="50" width="235" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="B4" value="USART1 @ 460800 baud      20 字节定长二进制帧 + CRC16-CCITT 校验" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fbe9d6;strokeColor=#c9772a;strokeWidth=2;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="130" y="205" width="740" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="A1" value="实时监测" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="130" y="350" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A2" value="数据回放" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="318" y="350" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A3" value="频谱 / 时频" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="506" y="350" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A4" value="模态分析" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="694" y="350" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A5" value="Allan 建模" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="130" y="450" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A6" value="滤波对比" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="318" y="450" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A7" value="智能诊断" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="506" y="450" width="175" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="A8" value="记录导出" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcefe2;strokeColor=#3f8f5b;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="694" y="450" width="175" height="70" as="geometry" />
+        </mxCell>
+
+        <mxCell id="OUT" value="输出：R/Q 标定参数 · 去噪信号 · 诊断结论 · 可复现实验数据集" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f0f0f0;strokeColor=#5a5a5a;strokeWidth=2;fontSize=13;" vertex="1" parent="1">
+          <mxGeometry x="130" y="580" width="740" height="60" as="geometry" />
+        </mxCell>
+
+        <mxCell id="E1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#5a5a5a;strokeWidth=2;" edge="1" parent="1" source="B2" target="B4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="E1L" value="数据上传" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor=#5a5a5a;" vertex="1" parent="1">
+          <mxGeometry x="510" y="140" width="120" height="30" as="geometry" />
+        </mxCell>
+
+        <mxCell id="E2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#5a5a5a;strokeWidth=2;" edge="1" parent="1" source="B4" target="A3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="E2L" value="逐帧校验 / 解析 / 缓存" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor=#5a5a5a;" vertex="1" parent="1">
+          <mxGeometry x="510" y="290" width="180" height="30" as="geometry" />
+        </mxCell>
+
+        <mxCell id="E3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeColor=#5a5a5a;strokeWidth=2;dashed=1;" edge="1" parent="1" source="A7" target="OUT">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
