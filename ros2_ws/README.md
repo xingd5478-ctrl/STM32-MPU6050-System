@@ -3,7 +3,7 @@
 ```
 ros2_ws/
 ├── src/
-│   └── mpu6050_imu/           # 功能包（ament_python）
+│   ├── mpu6050_imu/           # 功能包（ament_python）
 │       ├── mpu6050_imu/
 │       │   ├── protocol.py    # 0xBADD/0xAA55/0xAADD 帧解析 + CRC16（纯标准库）
 │       │   ├── kinematics.py  # 四元数 / 欧拉角 / 加计解算倾角（纯标准库）
@@ -12,8 +12,14 @@ ros2_ws/
 │       │   └── compare_node.py# MCU 卡尔曼 vs robot_localization EKF 对照
 │       ├── launch/            # imu_view / ekf_compare
 │       ├── config/            # ekf_raw.yaml / ekf_mag.yaml / *.rviz
-│       ├── test/              # 30 个 pytest 用例（不需要 ROS2）
+│       ├── test/              # 31 个 pytest 用例（不需要 ROS2）
 │       └── README.md          # ← 详细说明看这个
+│   └── mpu6050_imu_cpp/       # 功能包（ament_cmake，C++ 版）
+│       ├── include/…/frame_parser.hpp   # 环形缓冲 + 状态机 + CRC16（零 ROS 依赖）
+│       ├── src/imu_node.cpp             # rclcpp 节点 + termios 串口
+│       ├── tools/frame_dump.cpp         # 离线解析 CLI（g++ 直接可编）
+│       ├── test/test_frame_parser.cpp   # 32 项断言（不需要 ROS）
+│       └── README.md                    # 与 Python 版逐字节一致性的验证记录
 ├── tools/
 │   └── plot_yaw_compare.py    # 把两组 EKF 的 CSV 画成对比图
 ├── results/                   # 真机实测结果（CSV / 对比图 / 可回放原始字节）
